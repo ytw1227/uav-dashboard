@@ -1,6 +1,7 @@
 import {finite,num,positionAt,intervalAt} from './render.js';
 
-import {incidentFigure,updateIncidentMap,displayDrone,resetIncidentView,focusIncidentView,hasVisualScene} from './incident_map.js';
+import {incidentFigure,updateIncidentMap,updateIncidentPositions,displayDrone,resetIncidentView,focusIncidentView,hasVisualScene} from './incident_map.js';
+import {createIncidentPlaybackClock} from './incident_playback_clock.js';
 import {createIncidentRadio,recoveryRoutes} from './incident_radio.js';
 import {renderDiagnosis} from './incident_story.js';
 import {incidentFocus} from './incident_focus.js';
@@ -137,7 +138,7 @@ export function createIncidentReplay(onOpen){
     const clock=byId('incidentClock'), error=byId('incidentError');
     const stages=byId('incidentStages'), evidence=byId('incidentEvidence');
     function stop(){
-        clearInterval(timer);timer=null;play.textContent='▶ 재생';play.setAttribute('aria-pressed','false');
+        timer?.stop();timer=null;play.textContent='▶ 재생';play.setAttribute('aria-pressed','false');
     }
     function dispose(){
         stop();
@@ -249,23 +250,23 @@ export function createIncidentReplay(onOpen){
             try{
                 while(c.dirty&&ctx===c&&(hasVisualScene(c)||!c.map.__visualInteracting)){
                     c.dirty=false;
-                    const t=c.t,mapView=c.mapView;
+                    const t=c.t,mapView=c.mapView,version=c.timeVersion;
                     await Promise.all([updateIncidentMap(Plot,mapView,t),c.radio.setTime(t)]);
-                    if(ctx===c&&(hasVisualScene(c)||!c.dirty)&&(hasVisualScene(c)||!c.map.__visualInteracting)){
+                    if(ctx===c&&c.timeVersion===version&&(hasVisualScene(c)||!c.dirty)&&(hasVisualScene(c)||!c.map.__visualInteracting)){
                         mapLegend(c);
                         dialog.dataset.ready=String(!c.dirty);dialog.dataset.renderedCursor=String(t);
-                        if(hasVisualScene(c)){clock.textContent=stamp(t);networkLabel(c,t);}
+                        if(hasVisualScene(c)){clock.textContent=stamp(c.visualTime??t);networkLabel(c,t);}
                         globalThis.__UAV_PRESENTATION__?.updateIncident({context:mapView,replayContext:c,time:t});
                     }
                 }
             }catch(err){
                 if(ctx===c){stop();message('사건 그림을 표시할 수 없습니다. '+(err?.message||''));}
-            }finally{c.busy=false;}
+            }finally{c.busy=false;if(ctx===c)present(c,performance.now(),false,true);}
         })();
     }
     function updateMapContext(c,t){
         const current=c.atTime(t);
-        const mapView={...current,run:c.run,nominal:c.nominal,map:c.map,spec:c.spec,samples:c.samples,trackedId:c.trackedId};
+        const mapView={...current,run:c.run,nominal:c.nominal,map:c.map,spec:c.spec,samples:c.samples,trackedId:c.trackedId,presentation:c};
         mapView.focus=incidentFocus(mapView,t,current.relation==='selected'?c.preferredKind:undefined);
         c.mapView=mapView;
         const {event,relation,focus}=mapView;
@@ -279,10 +280,25 @@ export function createIncidentReplay(onOpen){
         dialog.dataset.mapStart=String(event.start_s);
         dialog.dataset.mapKind=focus.kind;
     }
-    function setTime(v,preferredKind){
+    function present(c,now,seek=false,force=false){
+        if(ctx!==c||!c.initialized)return;
+        clock.textContent=stamp(c.visualTime);
+        c.onPresentationFrame?.({time:c.visualTime,recordTime:c.t,now,seek});
+        // The focused WebGL camera draws directly. A visible overview receives
+        // coalesced position-only patches, never a chart/narrative rebuild per RAF.
+        if(c.presentationMode!=='pilot'&&!c.busy&&(!c.lastPositionFrame||now-c.lastPositionFrame>=50||seek||force)){
+            c.lastPositionFrame=now;
+            void updateIncidentPositions(Plot,c.mapView,c.t,c.visualTime).catch(err=>{
+                if(ctx===c){stop();message('사건 지도를 표시할 수 없습니다. '+(err?.message||''));}
+            });
+        }
+    }
+    function setTime(v,preferredKind,fromPlayback=false){
         const c=ctx;if(!c||!finite(v))return;
         const e=c.event;
         c.t=Math.min(e.window[1],Math.max(e.window[0],Math.round(v/flightStep)*flightStep));
+        c.timeVersion=(c.timeVersion||0)+1;
+        if(!fromPlayback){c.visualTime=c.t;timer?.seek(c.t);}
         c.preferredKind=preferredKind;
         slider.value=c.t;if(!hasVisualScene(c))clock.textContent=stamp(c.t);dialog.dataset.cursor=String(c.t);
         back.disabled=c.t<=e.window[0];forward.disabled=c.t>=e.window[1];
@@ -290,6 +306,7 @@ export function createIncidentReplay(onOpen){
         updateNarrative(c,c.t);
         byId('incidentTrackClear').hidden=!c.trackedId;
         dialog.dataset.ready='false';c.dirty=true;renderCurrent();
+        if(!fromPlayback)present(c,performance.now(),true);
     }
     async function showCase(id){
         const e=book?.events.find(row=>row.id===id);
@@ -323,6 +340,7 @@ export function createIncidentReplay(onOpen){
             samples:samples(e,run.overview.positions),map:makePlot('incidentMapHost','incidentMap'),
             dirty:true,initialized:false,analysis:diagnoses?.[id],trackedId:null,routes:recoveryRoutes(e,run.overview.rf_frames,run.manifest.fleet)};
         c.map.__visualResume=()=>{if(ctx===c&&!c.map.__visualDisposed){c.dirty=true;renderCurrent();}};
+        c.onPresentationModeChange=()=>present(c,performance.now());
         c.atTime=makeIncidentTimeline(c);
         c.movements=[];
         for(const row of run.overview.decisions){
@@ -380,24 +398,26 @@ export function createIncidentReplay(onOpen){
     back.onclick=()=>step(-1);
     forward.onclick=()=>step(1);
     slider.oninput=()=>{stop();setTime(Number(slider.value));};
+    byId('incidentSpeed').addEventListener('change',()=>timer?.setRate(Number(byId('incidentSpeed').value)));
+    document.addEventListener('visibilitychange',()=>timer?.suspend(document.hidden));
     function togglePlayback(){
         if(!ctx||!ctx.initialized)return false;
         if(timer){stop();return true;}
         if(ctx.t>=ctx.event.window[1])setTime(ctx.event.window[0]);
         play.textContent='Ⅱ 일시정지';play.setAttribute('aria-pressed','true');
-        let last=performance.now(),remaining=0;
-        timer=setInterval(()=>{
-            const c=ctx;if(!c){stop();return;}
-            const now=performance.now();remaining+=(now-last)/1000*Number(byId('incidentSpeed').value);last=now;
-            const steps=Math.floor(remaining/flightStep);
-            if(!steps)return;
-            remaining-=steps*flightStep;setTime(c.t+steps*flightStep);
-            if(c.t>=c.event.window[1])stop();
-        },75);
+        const c=ctx;
+        timer=createIncidentPlaybackClock({time:c.visualTime??c.t,min:c.event.window[0],max:c.event.window[1],step:flightStep,
+            rate:Number(byId('incidentSpeed').value),onFrame:(time,recordTime,now)=>{
+                if(ctx!==c||!dialog.open){stop();return;}
+                c.visualTime=time;
+                if(recordTime!==c.t)setTime(recordTime,undefined,true);
+                present(c,now);
+            },onEnd:stop});
+        timer.suspend(document.hidden);timer.start();
         return true;
     }
     play.onclick=togglePlayback;
-    return {open,reset,setRun,togglePlayback,snapshot:()=>({open:dialog.open,playing:!!timer,initialized:!!ctx?.initialized,region:run?.region,eventId:ctx?.event?.id,time:ctx?.t,renderedTime:finite(Number(dialog.dataset.renderedCursor))?Number(dialog.dataset.renderedCursor):null})};
+    return {open,reset,setRun,togglePlayback,snapshot:()=>({open:dialog.open,playing:!!timer,initialized:!!ctx?.initialized,region:run?.region,eventId:ctx?.event?.id,time:ctx?.t,visualTime:ctx?.visualTime,renderedTime:finite(Number(dialog.dataset.renderedCursor))?Number(dialog.dataset.renderedCursor):null})};
 }
 
 

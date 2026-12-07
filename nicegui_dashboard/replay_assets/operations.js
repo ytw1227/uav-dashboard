@@ -344,7 +344,7 @@ export function createOperations({host, Plot=globalThis.Plotly, onSeek=()=>{}, o
     }
 
     function queuePlot() {
-        if (!state || !data || !el('chart-details').open || host.hidden || disposed) return;
+        if (!state || !data || !el('chart-details').open || host.hidden || !host.getClientRects().length || disposed) return;
         if (plotBusy) {plotPending=true;return;}
         if (plotQueued) return;
         plotQueued=true;
@@ -355,7 +355,7 @@ export function createOperations({host, Plot=globalThis.Plotly, onSeek=()=>{}, o
             {type:'line',xref:'x2 domain',yref:'y2',x0:0,x1:1,y0:0,y1:0,line:{color:'#647b8c',width:1,dash:'dash'}}];
     }
     async function drawPlot() {
-        if (!state || !data || disposed || host.hidden || !el('chart-details').open || pointer) return;
+        if (!state || !data || disposed || host.hidden || !host.getClientRects().length || !el('chart-details').open || pointer) return;
         if (!Plot) {plot.textContent='그래프 구성요소를 읽을 수 없습니다. 위 수치와 운용 기록은 확인할 수 있습니다.';return;}
         const expectedKey=key, ticket=request, targetPlot=plot, observer=state.observer ?? state.node ?? data.roles?.[0]?.drone_id;
         const figureKey=key+'|'+observer;
@@ -422,7 +422,7 @@ export function createOperations({host, Plot=globalThis.Plotly, onSeek=()=>{}, o
     const resize=typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
         if (resizeFrame) cancelAnimationFrame(resizeFrame);
         resizeFrame=requestAnimationFrame(() => {
-            if (!disposed && !host.hidden && el('chart-details').open && plot._fullLayout && !plotBusy && !pointer) Plot?.Plots?.resize(plot);
+            if (!disposed && !host.hidden && host.getClientRects().length && el('chart-details').open && plot._fullLayout && !plotBusy && !pointer) Plot?.Plots?.resize(plot);
         });
     }) : null;
     resize?.observe(host);
@@ -440,6 +440,18 @@ export function createOperations({host, Plot=globalThis.Plotly, onSeek=()=>{}, o
         reset,
         getRole(id) {const role=data?.roles?.find(item=>item.drone_id===id);return role?{...role,label:DUTIES[role.duty] || role.label}:null;},
         getReadout(time,observer) {return state ? operationReadout(data,{...state,time:finite(time)?time:state.time,observer:observer ?? state.observer}) : null;},
+        getPlan() {return data?.status === 'available' && state && operationIdentityMatches(data,state.manifest)
+            ? JSON.parse(JSON.stringify(data.plan || null)) : null;},
+        getChecks(time,observer) {
+            if (!state || !data || !operationIdentityMatches(data,state.manifest)) return null;
+            const when=finite(time)?time:state.time, checks=data.checks || [];
+            for (let i=previousIndex(checks,when);i>=0;i--) {
+                const check=checks[i];
+                if (check.drone_id===observer && ['confirmation','descent_safe'].includes(check.kind) &&
+                    typeof check.passed==='boolean') return {...check};
+            }
+            return null;
+        },
         snapshot() {return {visible:!host.hidden,status:data?.status || (key?'unavailable':'hidden'),key,readout:lastReadout,recordCount:records.length};},
         dispose() {reset();disposed=true;resize?.disconnect();if(resizeFrame)cancelAnimationFrame(resizeFrame);globalThis.removeEventListener('pointerup',finishPointer);globalThis.removeEventListener('pointercancel',finishPointer);},
     };

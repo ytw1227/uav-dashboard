@@ -1,6 +1,7 @@
 import {UavMapRenderer as PlotlyMap, visualMapConfig} from './main_plotly.js';
 import {MapRenderer} from './render.js';
 import {commAt} from './comm_state.js';
+import {DroneViews} from './drone_views.js';
 
 export {visualMapConfig};
 
@@ -47,4 +48,44 @@ class CanvasMap extends MapRenderer {
     }
 }
 
-export const UavMapRenderer = supportsWebGL() ? PlotlyMap : CanvasMap;
+class PilotMap extends PlotlyMap {
+    constructor(canvas,onSelect) {
+        super(canvas,onSelect);
+        this.pilotViews=new DroneViews(this,onSelect);
+    }
+    update(data) {
+        super.update(data);
+        this.pilotViews.update(data);
+    }
+    request() {
+        if(this.pilotViews?.active&&this.ready&&this.spec) {
+            this.dirty=false;
+            this.pilotViews.update(this.data);
+            return;
+        }
+        super.request();
+    }
+    async render() {
+        if(this.pilotViews?.active&&this.ready&&this.spec) {
+            this.dirty=false;
+            this.pilotViews.update(this.data);
+            return;
+        }
+        // A paused flight does not produce another playback tick when a new
+        // region's asynchronous building mesh finishes loading. Wake its drone
+        // view at that boundary so the former scene cannot remain on screen.
+        await super.render();
+        if(this.pilotViews?.active&&this.ready&&this.spec)
+            this.pilotViews.update(this.data);
+    }
+    setViewMode(mode) {
+        if(this.pilotViews?.active)this.pilotViews.setActive(false);
+        super.setViewMode(mode);
+    }
+    reset() {
+        if(this.pilotViews?.active)this.pilotViews.setActive(false);
+        super.reset();
+    }
+}
+
+export const UavMapRenderer = supportsWebGL() ? PilotMap : CanvasMap;

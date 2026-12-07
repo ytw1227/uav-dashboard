@@ -1,0 +1,37 @@
+/* The event clock and original overview stay intact behind one local focus camera. */
+.uav-replay #incidentDialog.incident-drone-enabled{width:min(1880px,98vw);max-width:1880px}
+.incident-drone-views{display:flex;gap:5px;flex-wrap:wrap;padding:9px 15px;background:#102332;border-bottom:1px solid #294255}
+.incident-drone-views button{font:600 12px/1.4 "Malgun Gothic",Arial,sans-serif;padding:7px 12px;color:#c3d9e7;background:#18374c;border:1px solid #3c5f76;border-radius:6px;cursor:pointer}
+.incident-drone-views button[aria-pressed=true]{color:#efffff;background:#24556b;border-color:#74becd}
+.incident-drone-views button:focus-visible,.incident-pilot-root button:focus-visible,.incident-pilot-root select:focus-visible{outline:2px solid #6fe0de;outline-offset:2px}
+.incident-drone-enabled #incidentCameraTop,.incident-drone-enabled #incidentCameraOblique{display:none!important}
+#incidentDialog.incident-drone-enabled #incidentMapHost{height:clamp(560px,67vh,800px);min-height:560px}
+.incident-pilot-root{position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;background:#0a1c29;color:#d9eaf3;font:12px/1.5 "Malgun Gothic",Arial,sans-serif}
+.incident-pilot-root[hidden],.incident-pilot-root [hidden]{display:none!important}
+.incident-pilot-active #incidentMap,.incident-pilot-active>.incident-camera-tools,.incident-pilot-active>.incident-map-clock,.incident-pilot-active>.incident-height-key,.incident-pilot-active>.presentation-evidence{visibility:hidden!important;pointer-events:none!important}
+.ip-heading{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 13px;background:#122c3e;border-bottom:1px solid #315269}
+.ip-heading label,.ip-heading>div{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+#incidentDialog .ip-heading label{flex-direction:row;color:#c9dfed}
+#incidentDialog .ip-footer>label{color:#b8d3e3}
+#incidentDialog .incident-pilot-root select{color:#e5f3fa;background:#17394f}
+#incidentDialog .incident-pilot-root select option{color:#e5f3fa;background:#17394f}
+#incidentDialog.incident-pilot-mode #incidentSelectedStatus,#incidentDialog.incident-pilot-mode #opsIncidentReadout,#incidentDialog.incident-pilot-mode #incidentTrackClear,#incidentDialog.incident-pilot-mode #incidentFit{display:none!important}
+#incidentDialog.incident-pilot-mode .incident-spatial>.map-gesture{display:none}
+.incident-pilot-root select,.incident-pilot-root button{font:inherit;color:#daedf7;background:#17394f;border:1px solid #4b6c84;border-radius:5px;padding:6px 8px;cursor:pointer}
+.incident-pilot-root button[aria-pressed=true]{background:#275d69;border-color:#72d8dc}
+.ip-selection-reason{padding:5px 13px;background:#102535;font-size:11px;color:#a7c3d5;flex:none}
+.ip-stage{position:relative;flex:1 1 auto;min-height:270px;overflow:hidden;isolation:isolate;touch-action:none}
+.ip-stage>canvas{position:absolute;inset:0;width:100%;height:100%;z-index:0;touch-action:none}
+.ip-view-label{position:absolute;left:13px;top:12px;display:grid;gap:3px;padding:6px 9px;border-left:3px solid #6edbd8;background:#102a3acb;pointer-events:none;z-index:2}
+.ip-view-label b{font-size:14px;color:#f1ffff}.ip-view-label span{font-size:11px;color:#c4dbe7}
+.ip-time{position:absolute;right:12px;top:12px;font-size:17px;font-weight:700;color:#d6ffff;background:#102a3abf;border-radius:5px;padding:5px 9px;font-variant-numeric:tabular-nums;pointer-events:none}
+.ip-camera-guide{position:absolute;left:13px;bottom:10px;max-width:calc(100% - 26px);font-size:10px;color:#91b3c7;background:#0e2333c9;padding:3px 5px;pointer-events:none;z-index:2}
+.ip-mini{position:absolute;right:12px;bottom:12px;border:1px solid #426277;border-radius:6px;background:#102535e8;padding:5px;pointer-events:none;z-index:2}
+.ip-mini b{display:block;padding:2px 4px;color:#bdd5e3;font-size:10px}.ip-mini canvas{display:block;width:200px;height:145px}
+.ip-footer{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,.8fr);gap:5px 15px;padding:9px 13px;background:#102b3d;border-top:1px solid #34566c;flex:none}
+.ip-footer>div{display:grid;gap:2px}.ip-footer strong{font-size:17px;color:#f1ffff}.ip-footer span{font-size:11px;color:#e4d8b1}.ip-footer small{font-size:10px;color:#9fbccd}
+.ip-footer>label{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:10px;color:#a9c5d5}.ip-footer input{flex:1;width:100%;min-width:80px;accent-color:#6bddda}.ip-footer output{color:#d4ffff;font-size:11px}
+.ip-footer p,.ip-footer .ip-gesture{grid-column:1/-1;margin:0;font-size:10px;line-height:1.5}.ip-footer p{color:#c9dbe7;min-height:15px}
+.ip-error{position:absolute;top:30%;left:8%;right:8%;padding:13px;border:1px solid #9f8e6b;border-radius:6px;color:#fff0d0;background:#233443f5;z-index:4;font-size:12px;pointer-events:none}
+@media(max-width:1050px){#incidentDialog.incident-drone-enabled #incidentMapHost{height:650px;min-height:650px}#incidentDialog.incident-drone-enabled .incident-layout{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.incident-drone-views{padding:8px;gap:4px}.incident-drone-views button{padding:7px 8px;font-size:11px}#incidentDialog.incident-drone-enabled #incidentMapHost{height:650px;min-height:650px}.ip-heading{padding:8px}.ip-heading select{max-width:190px}.ip-heading button{font-size:10px;padding:5px}.ip-selection-reason{font-size:10px;padding:5px 8px}.ip-view-label{left:8px;top:8px;padding:5px 7px}.ip-view-label span{font-size:10px}.ip-time{font-size:14px;right:8px;top:8px}.ip-mini{right:8px;bottom:28px;padding:4px}.ip-mini canvas{width:130px;height:94px}.ip-mini b{font-size:8px}.ip-camera-guide{font-size:8px;left:8px;bottom:7px;max-width:calc(100% - 16px)}.ip-footer{padding:8px;gap:4px 8px;grid-template-columns:1fr 125px}.ip-footer strong{font-size:15px}.ip-footer p{font-size:9px}}

@@ -1,0 +1,16 @@
+{
+  "protocol": 1,
+  "timeout_ms": 5000,
+  "hosts": [
+    {
+      "id": "desktop",
+      "label": "데스크톱",
+      "origin": "https://desktop-n974b01.tail71e39d.ts.net"
+    },
+    {
+      "id": "laptop",
+      "label": "노트북",
+      "origin": "https://uav-laptop.tail71e39d.ts.net"
+    }
+  ]
+}

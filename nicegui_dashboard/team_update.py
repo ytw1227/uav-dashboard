@@ -1,5 +1,6 @@
-"""Durable, sequential runs of selected dashboard regions at a pinned team revision."""
+"""Durable, bounded regional captures at a pinned team revision."""
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -12,11 +13,13 @@ import sqlite3
 import subprocess
 import sys
 import signal
+from threading import Event
 
 from result_service.dashboard_contract.validation import confined, read_json, sha256
 from .team_baseline_record import load_comparison, nominal_bundle
 from .team_runtime import file_lock, map_coverage, prepare_version, research_runtime
 from .team_source import WorkerInterrupted, check_worker_exit, source_path, source_status
+from .update_resources import worker_capacity
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -25,7 +28,8 @@ SHA = re.compile(r"[0-9a-f]{40}")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
     id INTEGER PRIMARY KEY, sha TEXT NOT NULL, source TEXT NOT NULL, core TEXT NOT NULL,
-    python TEXT NOT NULL, added TEXT NOT NULL, quota_gib REAL NOT NULL DEFAULT 4.0
+    python TEXT NOT NULL, added TEXT NOT NULL, quota_gib REAL NOT NULL DEFAULT 4.0,
+    workers INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY, batch INTEGER NOT NULL REFERENCES batches(id),
@@ -45,7 +49,10 @@ class UpdateCancelled(Exception):
 
 
 class TeamUpdates:
-    def __init__(self, output_root, state_root=None, *, resume=True, max_output_gib=4.0):
+    def __init__(self, output_root, state_root=None, *, resume=True, max_output_gib=4.0, max_workers=1):
+        if type(max_workers) is not int or max_workers not in (1, 2):
+            raise ValueError("동시 지역 계산 수는 1 또는 2여야 합니다.")
+        self.max_workers = max_workers
         self.quota = float(max_output_gib)
         if not math.isfinite(self.quota) or self.quota <= 0:
             raise ValueError("결과 보관소 용량은 0보다 커야 합니다.")
@@ -56,11 +63,16 @@ class TeamUpdates:
         self.work.mkdir(parents=True, exist_ok=True)
         self.db = self.work / "updates.sqlite"
         self._coverage = None
+        self._worker_stopping = Event()
         with self.connection() as conn:
             conn.executescript(SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
-            if "quota_gib" not in {r["name"] for r in conn.execute("PRAGMA table_info(batches)")}:
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(batches)")}
+            if "quota_gib" not in columns:
                 conn.execute("ALTER TABLE batches ADD COLUMN quota_gib REAL NOT NULL DEFAULT 4.0")
+            if "workers" not in columns:
+                # Existing requests keep their original sequential scheduling.
+                conn.execute("ALTER TABLE batches ADD COLUMN workers INTEGER NOT NULL DEFAULT 1")
             pending = self._active(conn)
         if resume and pending:
             self._launch()
@@ -149,8 +161,8 @@ class TeamUpdates:
             conn.execute("BEGIN IMMEDIATE")
             if self._active(conn):
                 raise ValueError("이미 지역 갱신이 진행 중입니다. 실행 현황을 확인하세요.")
-            bid = conn.execute("INSERT INTO batches(sha,source,core,python,added,quota_gib) VALUES(?,?,?,?,?,?)",
-                               (sha, str(path), str(core), str(python), now(), self.quota)).lastrowid
+            bid = conn.execute("INSERT INTO batches(sha,source,core,python,added,quota_gib,workers) VALUES(?,?,?,?,?,?,?)",
+                               (sha, str(path), str(core), str(python), now(), self.quota, self.max_workers)).lastrowid
             for region in regions:
                 if approved and not approved[region]["eligible"]:
                     conn.execute("INSERT INTO jobs(batch,region,state,phase,message,finished_at) VALUES(?,?,?,?,?,?)",
@@ -223,7 +235,7 @@ class TeamUpdates:
 
     def batch(self):
         with self.connection() as conn:
-            batch = conn.execute("SELECT id,sha FROM batches ORDER BY id DESC LIMIT 1").fetchone()
+            batch = conn.execute("SELECT id,sha,workers FROM batches ORDER BY id DESC LIMIT 1").fetchone()
             if not batch:
                 return None
             pending = conn.execute("SELECT id,region,flights FROM jobs WHERE batch=? AND state='queued' AND flights IS NOT NULL",
@@ -246,9 +258,10 @@ class TeamUpdates:
                              ("등록된 비행에 같은 조건의 비교 결과를 반영했습니다.", now(), item["id"], item["flights"]))
             items = [self._row(r) for r in conn.execute("SELECT region,state,phase,message,finished_at FROM jobs WHERE batch=? ORDER BY id", (batch["id"],))]
         counts = {k: sum(item["state"] == k for item in items) for k in ("queued","running","completed","failed","unavailable","cancelling","cancelled")}
+        running_regions = [item["region"] for item in items if item["state"] == "running"]
         return {**dict(batch), **counts, "total": len(items), "items": items,
                 "active": bool(counts["queued"] + counts["running"] + counts["cancelling"]),
-                "region": next((item["region"] for item in items if item["state"] == "running"), None)}
+                "region": next(iter(running_regions), None), "running_regions": running_regions}
 
     def _published(self, conn, region):
         rows = conn.execute("""SELECT sha,region,flights,finished_at FROM jobs JOIN batches b ON b.id=batch
@@ -380,6 +393,18 @@ class TeamUpdates:
     def _missing(self, bundle, _manifest):
         return [] if self._paired_replay(bundle) else ["기본 대형 재생·비교"]
 
+    @contextmanager
+    def _execution_guard(self, job, code):
+        from .team_runtime import execution_cache_lock
+        # Different region labels may alias the same physical map. The research
+        # cache uses a fixed pending filename, so serialize those aliases while
+        # allowing independent maps to compute in separate child processes.
+        with execution_cache_lock(code, job["region"],
+                                  cancelled=lambda: self._cancel_requested(job["id"])) as acquired:
+            if not acquired or self._cancel_requested(job["id"]):
+                raise UpdateCancelled()
+            yield
+
     def _complete_comparison(self, job):
         flights = json.loads(job["flights"])
         if not self._available(flights, job["region"], job["sha"]):
@@ -389,11 +414,64 @@ class TeamUpdates:
         if self._paired_replay(bundle):
             return
         code = prepare_version(job["source"], job["sha"], Path(job["core"]), self.state_root)
-        self._run_recorder(job, ["nicegui_dashboard.team_baseline", "--output-root", str(self.output_root),
-                                 "--snapshot", str(code.parent / "snapshot.json"), "--with-replay",
-                                 "--pin", pin["run_id"], pin["revision"]])
+        with self._execution_guard(job, code):
+            self._run_recorder(job, ["nicegui_dashboard.team_baseline", "--output-root", str(self.output_root),
+                                     "--snapshot", str(code.parent / "snapshot.json"), "--with-replay",
+                                     "--pin", pin["run_id"], pin["revision"]])
         if not self._paired_replay(bundle):
             raise ValueError("같은 비행의 기본 대형 재생과 비교 자료가 등록되지 않았습니다.")
+
+    def _claim_job(self, batch_id=None, excluding=()):
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            clause, values = (" AND jobs.batch=?", (batch_id,)) if batch_id is not None else ("", ())
+            if excluding:
+                clause += " AND jobs.id NOT IN (" + ",".join("?" for _ in excluding) + ")"
+                values += tuple(excluding)
+            job = conn.execute("""SELECT jobs.id,jobs.batch,region,sha,source,core,python,quota_gib,flights,workers
+                                  FROM jobs JOIN batches b ON b.id=batch
+                                  WHERE state='queued'""" + clause + " ORDER BY jobs.id LIMIT 1", values).fetchone()
+            if job is None:
+                return None
+            if job["workers"] not in (1, 2):
+                raise ValueError("저장된 동시 지역 계산 설정을 확인할 수 없습니다.")
+            conn.execute("UPDATE jobs SET state='running',phase='preparing',message=? WHERE id=?",
+                         ("선택한 팀 버전과 연구 자료 준비 중", job["id"]))
+            return dict(job)
+
+    def _run_job(self, job):
+        """Supervise one independent recorder, never run research code in a thread."""
+        interrupted = False
+        try:
+            if self._worker_stopping.is_set():
+                self._set(job["id"], "queued", "queued", "먼저 시작한 실행 중단을 확인해 다음에 이어서 진행합니다.")
+                return True
+            if self._cancel_requested(job["id"]):
+                raise UpdateCancelled()
+            if job["flights"]:
+                self._set(job["id"], "running", "pairing", "등록된 비행과 같은 조건의 기본 대형을 계산하는 중")
+                self._complete_comparison(job)
+                self._set(job["id"], "completed", "reused", "기존 팀 비행에 같은 버전의 보완 자료를 반영했습니다.")
+            else:
+                code = prepare_version(job["source"], job["sha"], Path(job["core"]), self.state_root)
+                with self._execution_guard(job, code):
+                    self._set(job["id"], "running", "simulating", "팀 시뮬레이터 실행 및 결과 검증 중")
+                    flights = self._capture(job, code)
+                self._set(job["id"], "completed", "published", "검증한 비행을 지역 카드에 반영했습니다.", flights)
+        except UpdateCancelled:
+            self._set(job["id"], "cancelled", "cancelled", "사용자 요청으로 갱신 중단")
+        except WorkerInterrupted:
+            # Notify other supervisory threads before requeueing this attempt.
+            # Its existing recorder lock protects orphaned children on resume.
+            self._worker_stopping.set()
+            self._set(job["id"], "queued", "queued", "PC에서 실행이 중단됐습니다. 대시보드를 다시 열면 이어갑니다.")
+            interrupted = True
+        except Exception as exc:
+            self._set(job["id"], "failed", "failed", str(exc)[:700])
+        finally:
+            if self._cancel_requested(job["id"]):
+                self._set(job["id"], "cancelled", "cancelled", "사용자 요청으로 갱신 중단")
+        return interrupted
 
     def run_worker(self):
         with file_lock(self.work / "worker.lock", wait=True):
@@ -404,37 +482,38 @@ class TeamUpdates:
                 # same attempt; its lock and result file prevent a duplicate run.
                 conn.execute("UPDATE jobs SET state='queued',phase='queued',message=? WHERE state='running'",
                              ("이전 실행 기록을 확인해 이어서 진행합니다.",))
-            while True:
-                with self.connection() as conn:
-                    conn.execute("BEGIN IMMEDIATE")
-                    job = conn.execute("""SELECT jobs.id,region,sha,source,core,python,quota_gib,flights FROM jobs JOIN batches b ON b.id=batch
-                                          WHERE state='queued' ORDER BY jobs.id LIMIT 1""").fetchone()
-                    if not job:
+            # The only process owning worker.lock supervises at most two child
+            # recorders. Futures are submitted only for free slots: cancelling
+            # a batch cannot accidentally start a backlog of queued futures.
+            active, stopped = {}, False
+            self._worker_stopping = Event()
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="uav-region-supervisor") as pool:
+                while True:
+                    while not stopped and not self._worker_stopping.is_set():
+                        if any(future.done() for future in active):
+                            break
+                        batch_id = next(iter(active.values()))["batch"] if active else None
+                        limit = next(iter(active.values()))["workers"] if active else 2
+                        limit = worker_capacity(limit)
+                        if len(active) >= limit:
+                            break
+                        job = self._claim_job(batch_id, excluding=[job["id"] for job in active.values()])
+                        if job is None:
+                            break
+                        try:
+                            future = pool.submit(self._run_job, job)
+                        except RuntimeError as exc:
+                            self._set(job["id"], "failed", "failed", "지역 계산 감독을 시작하지 못했습니다. " + str(exc)[:500])
+                            stopped = True
+                            break
+                        active[future] = job
+                    if not active:
                         return
-                    conn.execute("UPDATE jobs SET state='running',phase='preparing',message=? WHERE id=?",
-                                 ("선택한 팀 버전과 연구 자료 준비 중", job["id"]))
-                try:
-                    if self._cancel_requested(job["id"]):
-                        raise UpdateCancelled()
-                    if job["flights"]:
-                        self._set(job["id"], "running", "pairing", "등록된 비행과 같은 조건의 기본 대형을 계산하는 중")
-                        self._complete_comparison(job)
-                        self._set(job["id"], "completed", "reused", "기존 팀 비행에 같은 버전의 보완 자료를 반영했습니다.")
-                        continue
-                    code = prepare_version(job["source"], job["sha"], Path(job["core"]), self.state_root)
-                    self._set(job["id"], "running", "simulating", "팀 시뮬레이터 실행 및 결과 검증 중")
-                    flights = self._capture(job, code)
-                    self._set(job["id"], "completed", "published", "검증한 비행을 지역 카드에 반영했습니다.", flights)
-                except UpdateCancelled:
-                    self._set(job["id"], "cancelled", "cancelled", "사용자 요청으로 갱신 중단")
-                except WorkerInterrupted:
-                    self._set(job["id"], "queued", "queued", "PC에서 실행이 중단됐습니다. 대시보드를 다시 열면 이어갑니다.")
-                    return
-                except Exception as exc:
-                    self._set(job["id"], "failed", "failed", str(exc)[:700])
-                finally:
-                    if self._cancel_requested(job["id"]):
-                        self._set(job["id"], "cancelled", "cancelled", "사용자 요청으로 갱신 중단")
+                    done, _ = wait(active, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        active.pop(future)
+                        if future.result():
+                            stopped = True
 
 
 if __name__ == "__main__":

@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow">
+  <title>UAV 통신 대시보드 연결</title>
+  <style>
+    :root {color-scheme:light; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; color:#173b52; background:#eef4f6}
+    * {box-sizing:border-box}
+    body {margin:0; min-height:100vh; min-height:100svh; display:grid; place-items:center; padding:24px}
+    main {width:min(100%,540px); background:#fff; border:1px solid #cfdee5; border-radius:18px; padding:clamp(26px,6vw,42px); box-shadow:0 14px 42px #173b5208}
+    .eyebrow {color:#078885; font-size:12px; font-weight:750; letter-spacing:.12em; margin:0 0 14px}
+    h1 {font-size:clamp(24px,5vw,29px); letter-spacing:-.055em; margin:0 0 12px}
+    p {line-height:1.7; word-break:keep-all; margin:0}
+    #description {color:#597182; font-size:15px; min-height:51px}
+    ul {list-style:none; padding:0; margin:25px 0}
+    li {display:flex; gap:10px; align-items:center; justify-content:space-between; padding:14px 16px; background:#f5f8fa; border:1px solid #e1eaf0; border-radius:9px; margin-top:9px; font-size:14px}
+    .status {color:#687e8b; font-size:13px}
+    li[data-ready="true"] .status {color:#00827b; font-weight:700}
+    #actions {display:flex; flex-direction:column; gap:10px}
+    button,a.button {font:inherit; font-size:15px; font-weight:700; border:0; border-radius:8px; background:#193e56; color:#fff; padding:13px 16px; text-align:center; cursor:pointer; text-decoration:none}
+    button:disabled {opacity:.5; cursor:wait}
+    button:focus-visible,a:focus-visible {outline:3px solid #41b9b0; outline-offset:3px}
+    footer {border-top:1px solid #e4edf1; color:#7b8d98; font-size:12px; margin-top:26px; padding-top:17px; line-height:1.7; word-break:keep-all}
+  </style>
+</head>
+<body>
+  <main>
+    <p class="eyebrow">UAV COMMUNICATION DASHBOARD</p>
+    <h1 id="heading">대시보드에 연결하는 중</h1>
+    <p id="description" role="status" aria-live="polite">켜져 있는 대시보드를 확인하고 있습니다.</p>
+    <ul id="hosts" aria-label="대시보드 연결 상태"></ul>
+    <div id="actions"><button id="retry" type="button" disabled>확인 중…</button></div>
+    <footer>연결하려는 PC의 대시보드와 Tailscale 공유가 켜져 있어야 합니다. 이 페이지에서는 저장된 비행 결과를 바꾸거나 새 계산을 시작하지 않습니다.</footer>
+    <noscript>연결할 대시보드를 확인하려면 브라우저에서 JavaScript를 허용해 주세요.</noscript>
+  </main>
+  <script>
+    'use strict';
+    (() => {
+      const allowed = Object.freeze({
+        desktop: 'https://desktop-n974b01.tail71e39d.ts.net',
+        laptop: 'https://uav-laptop.tail71e39d.ts.net',
+      });
+      const labels = Object.freeze({desktop:'데스크톱', laptop:'노트북'});
+      const heading = document.getElementById('heading');
+      const description = document.getElementById('description');
+      const list = document.getElementById('hosts');
+      const actions = document.getElementById('actions');
+      let running = false;
+
+      function validate(config) {
+        if (!config || config.protocol !== 1 || !Array.isArray(config.hosts) || config.hosts.length !== 2 ||
+            !Number.isInteger(config.timeout_ms) || config.timeout_ms < 1000 || config.timeout_ms > 15000) throw Error('config');
+        const seen = new Set();
+        const hosts = config.hosts.map(host => {
+          if (!host || !Object.hasOwn(allowed, host.id) || seen.has(host.id)) throw Error('config');
+          seen.add(host.id);
+          const url = new URL(host.origin);
+          if (url.origin !== allowed[host.id] || url.protocol !== 'https:' || url.username || url.password ||
+              url.pathname !== '/' || url.search || url.hash || host.origin !== url.origin) throw Error('config');
+          return {id:host.id, label:labels[host.id], origin:url.origin};
+        });
+        return {hosts, timeout:config.timeout_ms};
+      }
+
+      async function timedFetch(url, timeout) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
+        try {
+          const response = await fetch(url, {signal:controller.signal, cache:'no-store', credentials:'omit', redirect:'error'});
+          if (!response.ok) throw Error('response');
+          return await response.json();
+        } finally { clearTimeout(timer); }
+      }
+
+      function retryButton() {
+        const button = document.createElement('button');
+        button.id = 'retry'; button.type = 'button'; button.textContent = '다시 확인';
+        button.addEventListener('click', check);
+        actions.append(button);
+      }
+
+      async function check() {
+        if (running) return;
+        running = true;
+        heading.textContent = '대시보드에 연결하는 중';
+        description.textContent = '켜져 있는 대시보드를 확인하고 있습니다.';
+        actions.replaceChildren(); list.replaceChildren();
+        const checking = document.createElement('button');
+        checking.disabled = true; checking.textContent = '확인 중…'; actions.append(checking);
+        try {
+          const config = validate(await timedFetch(new URL('hosts.json', location.href), 5000));
+          const rows = new Map();
+          for (const host of config.hosts) {
+            const row = document.createElement('li'); row.dataset.host = host.id;
+            const name = document.createElement('span'); name.textContent = host.label;
+            const status = document.createElement('span'); status.className = 'status'; status.textContent = '확인 중…';
+            row.append(name,status); list.append(row); rows.set(host.id,{row,status});
+          }
+          const results = await Promise.all(config.hosts.map(async host => {
+            let ready = false;
+            try {
+              const value = await timedFetch(host.origin + '/api/share-health', config.timeout);
+              ready = value && value.application === 'uav-dashboard' && value.protocol === 1 && value.ready === true;
+            } catch (_) { /* An offline PC is an expected state. */ }
+            const {row,status} = rows.get(host.id); row.dataset.ready = String(ready);
+            status.textContent = ready ? '연결 가능' : '연결되지 않음';
+            return {...host, ready};
+          }));
+          actions.replaceChildren();
+          const ready = results.filter(host => host.ready);
+          if (ready.length === 1) {
+            heading.textContent = '대시보드로 이동합니다';
+            description.textContent = ready[0].label + '에서 실행 중인 대시보드를 엽니다.';
+            const link = document.createElement('a'); link.className = 'button';
+            link.href = ready[0].origin + '/regions'; link.textContent = '대시보드 열기'; actions.append(link);
+            location.replace(link.href);
+          } else if (ready.length === 2) {
+            heading.textContent = '열 대시보드를 선택해 주세요';
+            description.textContent = '두 PC가 모두 켜져 있습니다. 확인하려는 대시보드를 선택하세요.';
+            for (const host of ready) {
+              const link = document.createElement('a'); link.className = 'button';
+              link.href = host.origin + '/regions'; link.textContent = host.label + ' 대시보드 열기'; actions.append(link);
+            }
+            retryButton();
+          } else {
+            heading.textContent = '실행 중인 대시보드가 없습니다';
+            description.textContent = '사용할 PC에서 대시보드를 실행한 뒤 다시 확인해 주세요. 처음 켜는 중이면 준비가 끝난 뒤 다시 눌러 주세요.';
+            retryButton();
+          }
+        } catch (_) {
+          heading.textContent = '연결 정보를 읽지 못했습니다';
+          description.textContent = '인터넷 연결을 확인한 뒤 다시 눌러 주세요. 계속되면 공유 페이지 설정을 확인해야 합니다.';
+          actions.replaceChildren(); retryButton();
+        } finally { running = false; }
+      }
+      document.getElementById('retry').addEventListener('click', check);
+      check();
+    })();
+  </script>
+</body>
+</html>

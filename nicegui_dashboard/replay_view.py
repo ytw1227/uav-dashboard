@@ -35,6 +35,9 @@ def _markup() -> tuple[str, ...]:
     template = template.replace('<section id="flightMetricsPanel" class="panel" hidden></section>',
                                 '<section id="flightMetricsPanel" class="panel" hidden></section>\n'
                                 '<section id="operationsPanel" class="panel" hidden></section>')
+    template, removed = re.subn(r'<section class="panel provenance-panel">.*?</section>', '', template, flags=re.S)
+    if removed != 1:
+        raise ValueError('화면에서 제외할 출처·정의 영역을 식별할 수 없습니다.')
     return (
         _between(template, '<div id="notice"', '<nav class="tabs"'),
         _between(template, '<section id="analysisView">', '<section id="compareView"'),
@@ -54,14 +57,21 @@ def _controller() -> str:
     keep the analytic sections and their original keyboard/camera/time logic.
     """
     code = (SOURCE / 'app.js').read_text(encoding='utf-8-sig')
-    operations_setup = '''let operationsBindings;
-const operations=createOperations({host:$('operationsPanel'),Plot:window.Plotly,
- onSeek:value=>{S.playing=false;setTime(value)},
- onSelectDrone:id=>{if(!(S.manifest?.fleet||[]).some(n=>n.id===id))return;S.playing=false;S.pairSelectionVersion++;S.node=id;
+    from .right_network_adapter import controller_controls
+    code = controller_controls(code)
+    marker = 'function renderProvenance(){'
+    if code.count(marker) != 1:
+        raise ValueError('출처 표시의 공용 데이터 연결 경계가 변경되었습니다.')
+    code = code.replace(marker, marker+"if(!$('provenanceContent'))return;")
+    operations_setup = '''let operationsBindings,lowerAnalysis;
+const rightNetwork=createRightNetwork();
+function selectOperationDrone(id){if(!(S.manifest?.fleet||[]).some(n=>n.id===id))return;if(S.manifest?.adapter_id!=='team-halfsec')S.playing=false;S.pairSelectionVersion++;S.node=id;
   if(S.peer===id)S.peer=S.manifest.fleet.find(n=>n.id!==id)?.id;
-  syncSelectionControls();S.obsWindow=null;S.observations=[];renderAnalysis();requestObservations()},
- onRolesChanged:roles=>{operationsBindings?.refresh();if(roles.length&&S.scene&&!S.flightLoading)renderAnalysis()}});
-operationsBindings=createOperationsBindings(operations);
+  syncSelectionControls();S.obsWindow=null;S.observations=[];renderAnalysis();requestObservations()}
+const operations=createOperations({host:$('operationsPanel'),Plot:window.Plotly,
+ onSeek:value=>{S.playing=false;setTime(value)},onSelectDrone:selectOperationDrone,
+ onRolesChanged:roles=>{operationsBindings?.refresh();lowerAnalysis?.refresh();if(roles.length&&S.scene&&!S.flightLoading)renderAnalysis()}});
+operationsBindings=createOperationsBindings(operations,{onSelectDrone:selectOperationDrone});
 window.__UAV_OPERATIONS__=operationsBindings;
 window.__UAV_OPERATIONS_TEST__={snapshot:()=>operations.snapshot(),readout:(t,id)=>operations.getReadout(t,id)};
 function renderOperations(){operations.update({manifest:S.manifest,time:S.time,observer:S.node,overview:S.overview,
@@ -69,8 +79,13 @@ function renderOperations(){operations.update({manifest:S.manifest,time:S.time,o
 '''
     hooks = {
         'const incidentReplay=createIncidentReplay(': operations_setup + 'const incidentReplay=createIncidentReplay(',
-        'flightMetrics.reset();': 'flightMetrics.reset();operations.reset();operationsBindings.reset();',
-        'renderInspector(a);if(S.tab': 'renderInspector(a);renderOperations();if(S.tab',
+        'flightMetrics.reset();': 'lowerAnalysis.reset();rightNetwork.reset();flightMetrics.reset();operations.reset();operationsBindings.reset();',
+        'renderInspector(a);if(S.tab': 'rightNetwork.update(S);renderInspector(a);renderOperations();lowerAnalysis.update(S);if(S.tab',
+        'window.__FLIGHT_METRICS_TEST__=':
+            "lowerAnalysis=createLowerAnalysis({flightMetrics,operations,onSelectDrone:selectOperationDrone,"
+            "onSelectPeer:peer=>{if(peer===S.node||!(S.manifest?.fleet||[]).some(n=>n.id===peer))return;"
+            "S.pairSelectionVersion++;S.peer=peer;syncSelectionControls();S.obsWindow=null;S.observations=[];renderAnalysis();requestObservations()},"
+            "onRefresh:()=>renderAnalysis()});\nwindow.__FLIGHT_METRICS_TEST__=",
     }
     for original, replacement in hooks.items():
         if code.count(original) != 1:
@@ -106,6 +121,8 @@ function renderOperations(){operations.update({manifest:S.manifest,time:S.time,o
     return '\n'.join([
         'import {createOperations} from "./operations.js";',
         'import {createOperationsBindings} from "./operations_bindings.js";',
+        'import {createRightNetwork} from "./right_network.js";',
+        'import {createLowerAnalysis} from "./lower_analysis.js";',
         'import {teamContext,teamDescriptor,teamManifest,teamPair,setTeamFlight,readTeamComparison} from "./team_flight.js";',
         'import {teamModel} from "./team_model.js";',
         code[:code.index('async function api(')].replace("'./main_plotly.js'", "'./map_display.js'"),
@@ -118,7 +135,7 @@ function renderOperations(){operations.update({manifest:S.manifest,time:S.time,o
         "$('performanceRefresh').onclick=loadPerformance;",
         _between(code, 'let last=0,lastDraw=0;', "$('runList').innerHTML=Array.from"),
         code[code.index("document.querySelectorAll('[data-map-view]').forEach(button=>"):],
-        (ASSETS / 'controls.js').read_text(encoding='utf8'),
+        (ASSETS / 'controls.js').read_text(encoding='utf8').replace('operations.dispose();', 'lowerAnalysis.dispose();rightNetwork.dispose();operations.dispose();'),
     ])
 
 
@@ -126,6 +143,8 @@ function renderOperations(){operations.update({manifest:S.manifest,time:S.time,o
 def _flight_metrics() -> str:
     """Cancel a view's pending evaluation read when its run is reset or disposed."""
     code = (SOURCE / 'flight_metrics.js').read_text(encoding='utf-8-sig')
+    from .right_network_adapter import flight_metrics_controls
+    code = flight_metrics_controls(code)
     hooks = {
         'const plotBusy=new Map();': 'const evaluationRead=createEvaluationRead();\n const plotBusy=new Map();',
         'await globalThis.__DASHBOARD_READ_CHUNK__(descriptor.chunk)':
@@ -148,7 +167,7 @@ def _stylesheet() -> str:
     css = '\n'.join(sheets).replace(':root', ':scope')
     css = re.sub(r'(?<![\w-])body(?=[{.\s,])', ':scope', css)
     extras = '\n'.join((ASSETS / name).read_text(encoding='utf8') for name in
-                       ('surface.css', 'operations.css', 'operations_bindings.css', 'model.css'))
+                       ('surface.css', 'operations.css', 'operations_bindings.css', 'model.css', 'drone_views.css', 'incident_drone_view.css', 'relay_missions.css', 'right_network.css', 'lower_analysis.css'))
     return '@scope (.uav-replay){\n' + css + '\n}\n' + extras
 
 
@@ -167,7 +186,7 @@ def replay_module(source: str, name: str):
     elif name == 'flight_metrics.js':
         body = _flight_metrics()
     elif name in {'bootstrap.js', 'map_display.js', 'evaluation_read.js', 'team_flight.js', 'team_readouts.js', 'team_model.js',
-                  'operations.js', 'operations_bindings.js'}:
+                  'operations.js', 'operations_bindings.js', 'drone_views.js', 'incident_drone_view.js', 'incident_movement_lifetime.js', 'drone_view_gl.js', 'drone_camera_math.js', 'relay_missions.js', 'right_network.js', 'lower_analysis.js'}:
         body = (ASSETS / name).read_text(encoding='utf8')
     elif name == 'margin_data.js':
         body = f"export {{marginRecords, warningThresholds}} from '/part2/data/{source}/margins.js';"
@@ -183,7 +202,12 @@ def replay_module(source: str, name: str):
             body = body.replace(original,
                                 "const baseColor = node?.status === 'connected' ? connected[node.role] : colors[node?.status];"
                                 "const color = globalThis.__UAV_OPERATIONS__?.paint(communication,id,baseColor) ?? baseColor;")
+        elif name == 'incident_focus.js':
+            body = body.replace("'보정 뒤 이동 확인'", "'수신 뒤 위치 확인'")
+            body = body.replace("+' · 실제 이동 '", "+' · 수신 뒤 관측 변위 '")
         elif name == 'event_replay.js':
+            from .incident_view_adapter import incident_view_controls
+            body = incident_view_controls(body)
             marker = 'globalThis.__UAV_PRESENTATION__?.updateIncident({context:mapView,replayContext:c,time:t});'
             if body.count(marker) != 1:
                 raise ValueError('사건 재생의 고도 표시 연결 경계가 변경되었습니다.')

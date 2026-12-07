@@ -148,6 +148,8 @@ def capture(code, core, spec, commit, max_seconds=None, *, nominal=False, includ
         team_flight = getattr(entrypoint, flight_class)
         from .team_operations_probe import OperationProbe
         operations = OperationProbe() if controller == "halfsec_planned_eight" and not nominal else None
+        from .team_correction_probe import CorrectionExecutionProbe
+        corrections = CorrectionExecutionProbe() if controller == "halfsec_planned_eight" and not nominal else None
         catalog = json.loads((core / "dashboard_execution/selected_maps.json").read_text(encoding="utf-8"))
         selected = [card for card in catalog["maps"] if card["key"] == spec["region"]]
         if len(selected) != 1:
@@ -196,6 +198,8 @@ def capture(code, core, spec, commit, max_seconds=None, *, nominal=False, includ
                 nav = super().navigator(*args)
                 if operations is not None:
                     operations.attach(nav)
+                if corrections is not None:
+                    corrections.attach(nav)
                 context_data["nav"] = nav
                 return nav
 
@@ -290,6 +294,8 @@ def capture(code, core, spec, commit, max_seconds=None, *, nominal=False, includ
         row["_regional_control"] = native_control(row)
         if operations is not None:
             row["_operations_recording"] = operations.recording(end_time_s=row["duration_s"])
+        if corrections is not None:
+            row["_correction_execution_recording"] = corrections.recording(end_time_s=row["duration_s"])
         return row, archive, context_data["scene"]
     finally:
         os.chdir(old_cwd)
@@ -306,6 +312,8 @@ def main():
     parser.add_argument("--direction", choices=("east_west", "north_south"), default="east_west")
     parser.add_argument("--max-seconds", type=float, help="Short, unpublished diagnostics only")
     parser.add_argument("--capture-dir", type=Path, help="Optional retained native recording")
+    parser.add_argument("--include-reference-evaluation", action="store_true",
+                        help="Also run the separate legacy reference flight; not needed by the current dashboard")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.region) or not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         parser.error("Invalid region or commit")
@@ -318,8 +326,18 @@ def main():
     # long flight must not change the comparison or publisher used by that job.
     from .team_bundle import publish_capture
     from .team_baseline import capture_pair
+    started = time.monotonic()
+    performance = {"reference_evaluation_requested": args.include_reference_evaluation}
+
+    def progress(stage, **values):
+        print(json.dumps(dict(stage=stage, region=args.region, team_commit=args.commit,
+                              elapsed_wall_s=round(time.monotonic() - started, 3), **values)), flush=True)
+
     print(json.dumps(dict(stage="flight_start", **spec, team_commit=args.commit)), flush=True)
+    phase_started = time.monotonic()
     row, arrays, scene = capture(args.code.resolve(), args.core.resolve(), spec, args.commit, args.max_seconds)
+    performance["applied_wall_s"] = round(time.monotonic() - phase_started, 3)
+    progress("applied_flight_complete", wall_s=performance["applied_wall_s"])
     if args.capture_dir:
         import numpy as np
         args.capture_dir.mkdir(parents=True, exist_ok=True)
@@ -329,9 +347,22 @@ def main():
     if args.max_seconds is not None:
         write_result(args.result, dict(diagnostic=True, duration_s=row["duration_s"], team_commit=args.commit))
         return
-    baseline = capture_pair(args.code.resolve(), args.core.resolve(), row, arrays)
+    # The current model and right-hand recall use the applied flight's own
+    # recorded scores. The retired reference tab's third full flight is opt-in;
+    # both actual replay/comparison arms and their original calculations remain.
+    progress("baseline_flight_start", reference_evaluation=args.include_reference_evaluation)
+    phase_started = time.monotonic()
+    baseline = capture_pair(args.code.resolve(), args.core.resolve(), row, arrays,
+                            include_evaluation=args.include_reference_evaluation)
+    performance["baseline_wall_s"] = round(time.monotonic() - phase_started, 3)
+    progress("baseline_flight_complete", wall_s=performance["baseline_wall_s"])
+    phase_started = time.monotonic()
+    progress("publication_start")
     pin = publish_capture(row, arrays, scene, args.output_root.resolve(), nominal=baseline)
-    write_result(args.result, dict(v21=pin, team_commit=args.commit, region=args.region))
+    performance["publication_wall_s"] = round(time.monotonic() - phase_started, 3)
+    performance["total_wall_s"] = round(time.monotonic() - started, 3)
+    progress("publication_complete", wall_s=performance["publication_wall_s"])
+    write_result(args.result, dict(v21=pin, team_commit=args.commit, region=args.region, performance=performance))
 
 
 if __name__ == "__main__":

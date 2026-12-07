@@ -135,13 +135,13 @@ def verified_profile(flight):
         return None
 
 
-def model_for_flight(manifest, bundle=None):
+def model_for_flight(manifest, bundle=None, *, allow_git=True):
     pin = identity(manifest)
     profile = manifest.get("team_model_profile")
     if (not isinstance(profile, dict) or profile.get("identity") != pin or profile.get("status") != "verified"
             or (manifest.get("model_threshold") is not None
                 and manifest["model_threshold"] != profile.get("model", {}).get("threshold"))):
-        profile = verified_profile(manifest)
+        profile = verified_profile(manifest) if allow_git else None
     if bundle is not None and manifest.get("mode") != "nominal" and manifest["run_id"].startswith("team-"):
         from .team_model_metrics import regional_metrics
         # The cached release profile belongs to many flights. Never attach a

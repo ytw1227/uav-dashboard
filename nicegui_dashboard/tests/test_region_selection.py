@@ -79,6 +79,20 @@ class PresentationSelectionTests(unittest.TestCase):
 
 
 class SelectedRetryTests(unittest.IsolatedAsyncioTestCase):
+    def test_parallel_progress_lists_both_visible_running_regions(self):
+        batch = {"id": 20, "sha": "a" * 40, "active": True, "workers": 2,
+                 "region": "hidden", "running_regions": ["hidden", "bundang", "sangam_dmc"], "items": [
+            {"region": "hidden", "state": "running"},
+            {"region": "bundang", "state": "running"},
+            {"region": "sangam_dmc", "state": "running"},
+        ]}
+        before = deepcopy(batch)
+        shown = presentation_batch_status(batch, {"bundang": "분당", "sangam_dmc": "상암"})
+        self.assertEqual(shown["running_regions"], ["bundang", "sangam_dmc"])
+        self.assertEqual(shown["running"], 2)
+        self.assertNotIn("hidden", json.dumps(shown))
+        self.assertEqual(batch, before)
+
     def test_old_batch_counts_and_rows_only_show_selected_regions(self):
         batch = {"id": 19, "sha": "a" * 40, "active": True, "region": "gangnam",
                  "completed": 2, "running": 1, "failed": 1, "total": 4, "items": [
@@ -106,6 +120,7 @@ class SelectedRetryTests(unittest.IsolatedAsyncioTestCase):
         labels = {"bundang": "분당", "sangam_dmc": "상암 DMC"}
         self.assertEqual(failed_presentation_regions(batch, labels), ["bundang"])
         run = RegionalRuns.__new__(RegionalRuns)
+        run.read_only = False  # Match the desktop constructor; viewer mode has separate coverage.
         run.updates = SimpleNamespace(start_many=MagicMock())
         run.code_updates = SimpleNamespace(syncing=False)
         run.coverage = {key: {"eligible": True} for key in labels}

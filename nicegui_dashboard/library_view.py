@@ -17,8 +17,7 @@ from .region_selection import select_geography
 _REGION_TABLE = Path(__file__).parent / "vendor/sangam/geography.js"
 MODES = {"v21": "예측·재배치 적용", "nominal": "기본 · 미적용"}
 METRICS = {"pdr": "PDR", "search_connected_mean": "CTR"}
-SORTS = {"": "기본 순서", "recall_desc": "선행탐지율 높은 순", "recall_asc": "선행탐지율 낮은 순",
-         "pdr_desc": "PDR 높은 순", "pdr_asc": "PDR 낮은 순"}
+SORTS = {"": "기본 순서", "outages_asc": "단절 횟수 적은 순", "outages_desc": "단절 횟수 많은 순"}
 SelectFlight = Callable[[str, str], Awaitable | None]
 
 
@@ -75,6 +74,14 @@ class MapCard:
     def ratio(self, mode, metric):
         flight = self.flights.get(mode)
         return _ratio(flight.metrics.get(metric)) if flight else None
+
+    def outage_count(self, mode):
+        """The same new persistent-search-outage count shown by the main card."""
+        flight = self.flights.get(mode)
+        value = flight.metrics.get("persistent_onsets") if flight else None
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or value != int(value):
+            return None
+        return int(value)
 
 
 def _converted_at(row):
@@ -143,6 +150,11 @@ class FilterResult:
     missing: list[str]
 
 
+def _sort_order(value):
+    """Retired or stale client values return to the catalogue's default order."""
+    return value if isinstance(value, str) and value in SORTS else ""
+
+
 def filter_cards(cards, *, mode="v21", province="", district="", search="", metric="", order=""):
     query = search.strip().casefold()
     counts = dict.fromkeys(MODES, 0)
@@ -178,9 +190,10 @@ def filter_cards(cards, *, mode="v21", province="", district="", search="", metr
             valid += 1
         if mode in card.flights:
             visible.append(card)
-    if order in SORTS and order:
+    order = _sort_order(order)
+    if order:
         def sort_key(card):
-            value = card.recall if order.startswith("recall") else card.ratio(mode, "pdr")
+            value = card.outage_count(mode)
             direction = -1 if order.endswith("desc") else 1
             return value is None, 0 if value is None else direction * value, card.label, card.region
         visible.sort(key=sort_key)
@@ -237,7 +250,7 @@ class LibraryView:
             self.count = ui.label().classes("font-semibold").props("role=status aria-live=polite data-testid=library-count")
             self.summary = ui.column().classes("w-full gap-1 text-sm")
             self.listing = ui.column().classes("w-full gap-2 flex-nowrap").style(
-                "max-height:62vh; overflow-y:auto; padding:2px").props("data-testid=library-cards")
+                "max-height:var(--uav-library-list-height,62vh); overflow-y:auto; padding:2px").props("data-testid=library-cards")
             # This parent survives card replacement when a flight-mode update is
             # acknowledged. Per-button callbacks can disappear before a queued
             # click reaches Python, so capture the user's destination here.
@@ -252,6 +265,44 @@ class LibraryView:
         ui.run_javascript("""(() => {
             let checking = false, disposed = false;
             const listId = __LIST_ID__;
+            let fitFrame = null;
+            const measured = new Set();
+            const fitList = () => {
+                fitFrame = null;
+                if (disposed) return;
+                const list = document.getElementById(listId);
+                const shell = list?.closest('.uav-layout');
+                const map = shell?.querySelector('#mapPanel');
+                const sidebar = list?.closest('.uav-library');
+                if (!list || !map || !sidebar) return;
+                for (const node of [map, shell.querySelector('.uav-main'), list.parentElement]) {
+                    if (node && !measured.has(node)) { measured.add(node); fitObserver.observe(node); }
+                }
+                mountObserver.disconnect();
+                if (window.matchMedia('(max-width:1000px)').matches) {
+                    sidebar.style.removeProperty('--uav-library-list-height');
+                    return;
+                }
+                // The replay panel defines the bottom of the regional library;
+                // viewport-relative limits otherwise leave a long empty column.
+                if (!map.getClientRects().length || !list.getClientRects().length) return;
+                const bottom = map.getBoundingClientRect().bottom;
+                const top = list.getBoundingClientRect().top;
+                const padding = parseFloat(getComputedStyle(sidebar).paddingBottom) || 0;
+                const value = Math.max(240, Math.round(bottom - top - padding)) + 'px';
+                if (sidebar.style.getPropertyValue('--uav-library-list-height') !== value)
+                    sidebar.style.setProperty('--uav-library-list-height', value);
+            };
+            const scheduleFit = () => {
+                if (!disposed && fitFrame === null) fitFrame = requestAnimationFrame(fitList);
+            };
+            const fitObserver = new ResizeObserver(scheduleFit);
+            const mountObserver = new MutationObserver(scheduleFit);
+            const mountRoot = document.getElementById(listId)?.closest('.uav-layout');
+            if (mountRoot) mountObserver.observe(mountRoot, {childList:true, subtree:true});
+            window.addEventListener('resize', scheduleFit);
+            document.addEventListener('uav-pilot-state', scheduleFit);
+            scheduleFit();
             window.__uavLibraryModeIntent = null;
             window.__uavRememberLibraryMode = mode => {
                 if (!['v21','nominal'].includes(mode)) return;
@@ -277,6 +328,10 @@ class LibraryView:
             document.addEventListener('click', rememberTab, true);
             window.addEventListener('pagehide', () => {
                 disposed = true;
+                fitObserver.disconnect();mountObserver.disconnect();
+                if (fitFrame !== null) cancelAnimationFrame(fitFrame);
+                window.removeEventListener('resize', scheduleFit);
+                document.removeEventListener('uav-pilot-state', scheduleFit);
                 document.removeEventListener('click', rememberTab, true);
                 delete window.__uavRememberLibraryMode;
                 delete window.__uavLibraryModeIntent;
@@ -388,7 +443,9 @@ class LibraryView:
                          else "background:white;color:#243e50;border-color:#ccd8dd")
 
     def _render(self):
-        mode, metric, order = self.mode.value, self.metric.value, self.sort.value
+        mode, metric, order = self.mode.value, self.metric.value, _sort_order(self.sort.value)
+        if self.sort.value != order:
+            self.sort.value = order
         self.listing.props(f"data-flight-mode={mode}")
         filters = dict(mode=mode, province=self.province.value, district=self.district.value,
                        search=self.search.value or "", metric=metric, order=order)
@@ -410,8 +467,10 @@ class LibraryView:
             if not result.visible:
                 ui.label("조건에 맞는 지도가 없습니다. 마지막으로 연 비행을 유지합니다.").classes("text-sm")
             for card in result.visible:
+                outage_count = card.outage_count(mode)
+                outage_attr = str(outage_count) if outage_count is not None else "missing"
                 button = ui.button(color=None).props(
-                    f"flat no-caps align=left data-region={card.region} data-flight-mode={mode}").classes("uav-region-card w-full")
+                    f"flat no-caps align=left data-region={card.region} data-flight-mode={mode} data-outage-count={outage_attr}").classes("uav-region-card w-full")
                 self.buttons[card.region] = button
                 with button, ui.column().classes("w-full min-w-0 items-stretch gap-0"):
                     ui.label(card.label).classes("font-bold leading-tight")
@@ -421,11 +480,10 @@ class LibraryView:
                         if mode == "nominal" and not card.nominal_replay:
                             description += " · 재생 기록 없음"
                         ui.label(description).classes("text-xs font-semibold")
-                    if card.evaluation:
-                        n = card.evaluation.get("events")
-                        evidence = f"{card.evaluation.get('hits')}/{n}건" if n else "평가 대상 단절 없음"
-                        ui.label(f"선행탐지율 {_percent(card.recall)} · {evidence}").classes("text-xs")
-                    keys = dict.fromkeys([metric] + (['pdr'] if order.startswith("pdr") else []))
+                    if order.startswith("outages_"):
+                        label = f"{outage_count}회" if outage_count is not None else "미산출"
+                        ui.label(f"수색망 단절 {label}").classes("text-xs")
+                    keys = dict.fromkeys([metric])
                     for key in filter(None, keys):
                         ui.label(f"{MODES[mode]} · {METRICS[key]} {_percent(card.ratio(mode, key))}").classes("text-xs")
         self._highlight()

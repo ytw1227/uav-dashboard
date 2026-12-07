@@ -404,6 +404,8 @@ def publish_capture(record, arrays, scene_path, output_root, *, nominal=None):
                     store_reference(bundle, manifest, nominal)
         from .team_operations import store_operations
         store_operations(bundle, manifest, record, arrays)
+        from .team_correction_record import store_execution
+        store_execution(bundle, manifest, record, arrays)
         (bundle/"manifest.json").write_bytes(encode(manifest))
         (bundle/"READY").write_bytes(encode(dict(manifest_sha256=digest(bundle/"manifest.json"))))
         store = load_store(SERVICE_PROJECT, output_root, quota_gib=quota)

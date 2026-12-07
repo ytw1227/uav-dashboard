@@ -43,6 +43,42 @@ const forecastMetrics = [
     ['false_per_h', '오경보·늦은 경보', '회 / 편대·시간'],
     ['average_precision', '평균 정밀도 (AP)', 'ratio'],
 ];
+const finite=Number.isFinite;
+const fields=manifest=>({...manifest?.metadata,...manifest});
+const targetRequests=new WeakMap();
+
+// The model's final forecast scores must belong to the selected applied flight.
+// Release-profile and warm-reference scores are never a fallback for this view.
+export function currentFlightForecast(manifest,payload,nominal=false) {
+    const m=fields(manifest);
+    const unavailable=reason=>({status:'unavailable',reason});
+    if(nominal||m.mode==='nominal')return {status:'not_applicable',
+        reason:'기본 대형 비행에는 예측 모델이 적용되지 않아 선행 탐지 성능을 평가하지 않습니다.'};
+    if(payload?.status!=='available')return unavailable('현재 적용 비행의 공식 완료 평가 자료를 확인할 수 없습니다.');
+    const pin=payload.identity;
+    const wanted={run_id:m.run_id,revision:m.bundle_revision||m.revision,region:m.region,
+        team_commit:m.team_commit,model_sha256:m.model_sha256,map_hash:m.map_hash};
+    if(Object.entries(wanted).some(([key,value])=>!value||pin?.[key]!==value)||
+        !finite(m.simulation_end_s)||m.simulation_end_s<=0||payload.duration_s!==m.simulation_end_s)
+        return unavailable('선택한 비행과 완료 평가의 대상 또는 시간 범위가 다릅니다.');
+    const scores=payload.forecast_summary,verification=payload.verification,official=verification?.official_summary;
+    const countKeys=['events','hits','alerts','ranking_rows','ranking_positives'];
+    const scoreKeys=forecastMetrics.map(([key])=>key);
+    if(scores?.scope!=='selected_applied_flight'||scores.time_scope!=='flight_final'||
+        verification?.method!=='same_flight_pinned_native_evaluate'||verification.final_equal!==true||!official||
+        countKeys.some(key=>!Number.isInteger(scores[key])||scores[key]<0)||
+        scores.hits>scores.events||scores.hits>scores.alerts||scores.ranking_positives>scores.ranking_rows||
+        ['recall','precision'].some(key=>!finite(scores[key])||scores[key]<0||scores[key]>1)||
+        !finite(scores.false_per_h)||scores.false_per_h<0||
+        (scores.ranking_rows===0?scores.average_precision!=null:
+            !finite(scores.average_precision)||scores.average_precision<0||scores.average_precision>1)||
+        [...countKeys,...scoreKeys].some(key=>scores[key]!==official[key])||
+        scores.events>0&&Math.abs(scores.recall-scores.hits/scores.events)>1e-9||
+        scores.alerts>0&&Math.abs(scores.precision-scores.hits/scores.alerts)>1e-9)
+        return unavailable('현재 비행의 공식 완료 평가 값과 산출 근거를 확인할 수 없습니다.');
+    return {status:'available',summary:{...scores},identity:{...pin},duration_s:payload.duration_s,
+        verification,criteria:payload.criteria};
+}
 
 function metrics(values, definitions) {
     return '<div class="summary-metrics">' + definitions.map(([key, label, unit]) =>
@@ -73,21 +109,29 @@ function controlCard(profile) {
             '</p>' + metrics(stalls, controlMetrics) + '</details>' : '') + '</article>';
 }
 
-function forecastCard(profile) {
-    const scores = profile?.forecast || {};
-    const available = Object.hasOwn(scores, 'recall');
-    return '<article class="summary-card final-summary">' +
-        heading('선행 탐지 성능', available ? '단절 ' + num(scores.events, 0) + '건' : '배포 평가 미확인') +
-        '<p class="summary-description">' + (available ? '배포본 기준 비행 · 운용 임계값에서의 예측 평가' :
-            esc(profile?.forecast_reason || '이 비행과 같은 모델 가중치로 측정한 배포 평가 기록을 확인할 수 없습니다.')) +
-        '</p>' + metrics(scores, forecastMetrics) +
-        '<p class="hint">선행 탐지율은 평가 비행에서 실제로 발생한 단절 중 미리 경보한 비율입니다. 지도 재생 시각의 ‘다음 단절 예측’은 그 시각의 모델 추정값입니다.</p></article>';
+function forecastCard(evaluation,manifest) {
+    const available=evaluation.status==='available',scores=evaluation.summary||{};
+    const displayed=available?{...scores,recall:scores.events>0?scores.recall:null,
+        precision:scores.alerts>0?scores.precision:null,
+        average_precision:scores.ranking_rows>0?scores.average_precision:null}:{};
+    const status=available?'평가 단절 '+num(scores.events,0)+'건 · 경보 '+num(scores.alerts,0)+'건':
+        evaluation.status==='not_applicable'?'미적용':'미산출';
+    return '<article class="summary-card final-summary" data-current-forecast="'+esc(evaluation.status)+'"'+
+        (available?' data-evaluation-run-id="'+esc(evaluation.identity.run_id)+'" data-evaluation-revision="'+esc(evaluation.identity.revision)+'"':'')+'>'+
+        heading(regionName(manifest)+' · 선행 탐지 성능',status,evaluation.status==='not_applicable'?'기본 대형 비행 · 예측 미적용':'현재 적용 비행 · 전체 비행 완료 평가')+
+        '<p class="summary-description">'+(available?'현재 선택한 적용 비행 전체를 공식 평가 함수로 평가한 결과입니다. 재생 시각까지의 누적 평가와 구분합니다.':esc(evaluation.reason))+'</p>'+
+        metrics(displayed,forecastMetrics)+
+        '<p class="hint">선행 탐지율은 실제 단절 중 미리 경보한 비율, 경보 정밀도는 경보 중 적중한 비율입니다. AP는 유효한 판단 시점의 점수와 정답으로 계산한 평균 정밀도입니다.</p>'+
+        (available&&scores.events===0?'<p class="hint">평가 대상 단절이 없어 선행 탐지율은 표시하지 않습니다.</p>':'')+
+        (available&&scores.alerts===0?'<p class="hint">경보가 없어 경보 정밀도는 표시하지 않습니다.</p>':'')+
+        (available&&scores.ranking_rows===0?'<p class="hint">AP 미산출 · 평가에 사용할 유효한 관측 시점이 없습니다.</p>':'')+
+        (available&&scores.ranking_rows>0&&scores.ranking_positives===0?'<p class="hint">선행 단절에 해당하는 AP 평가 시점이 0개입니다. AP 0은 이 평가 범위와 함께 해석하세요.</p>':'')+
+        '</article>';
 }
 
-function regionalCards(regional, manifest) {
-    const control = regional.control || {}, forecast = regional.forecast || {};
-    const missing = regional.missing || [];
-    const region=esc(regionName(manifest));
+function regionalCards(regional, manifest, evaluation) {
+    const control = regional.control || {};
+    const missing = (regional.missing || []).filter(key=>key.startsWith('control.'));
     return (regional.status === 'error' ? '<div class="notice">' + esc(regional.message) + '</div>' : '') +
         '<div class="summary-grid" data-regional-model="'+esc(manifest.region)+'">' +
         '<article class="summary-card final-summary">' +
@@ -96,30 +140,23 @@ function regionalCards(regional, manifest) {
         metrics(control, controlMetrics) +
         '<p class="hint">단절 횟수·시간은 비행 1시간 기준입니다. 이동 거리는 중계기의 수평 이동거리 합계를 비행별로 평균한 값이며, 여기서는 선택한 1회 비행의 합계입니다. 고도 이동은 포함하지 않습니다.</p>' +
         '<p class="hint">0.25초 내 전달률은 기한 안에 도착한 비율이며, 메인 카드의 일반 PDR과 구분합니다.</p></article>' +
-        '<article class="summary-card final-summary">' +
-        heading(regionName(manifest)+' · 선행 탐지 성능', '평가 단절 ' + num(forecast.events, 0) + '건', '같은 모델 · 별도 평가 비행') +
-        '<p class="summary-description">'+region+'의 같은 지도·조건에서 수행한 별도 기준 비행에 현재 모델을 평가한 결과입니다. 재생 중인 적용 비행의 단절 횟수와 다를 수 있습니다.</p>' +
-        metrics(forecast, forecastMetrics) +
-        '<p class="hint">선행 탐지율은 실제 단절 중 미리 경보한 비율, 경보 정밀도는 경보 중 적중한 비율입니다. AP는 경보 기준을 바꿔 가며 예측 점수의 구분 능력을 평가한 값입니다. 재생 시각의 단절 확률과는 다릅니다.</p>' +
-        (forecast.events === 0 ? '<p class="hint">평가 단절이 0건이면 탐지율만으로 예측 성능을 판단할 수 없습니다.</p>' : '') +
-        (forecast.ranking_rows === 0 ? '<p class="hint">AP 평가에 사용할 유효한 관측 시점이 없어 AP를 산출하지 않습니다.</p>' : '') +
-        (forecast.ranking_rows > 0 && forecast.ranking_positives === 0 ? '<p class="hint">선행 단절에 해당하는 AP 평가 시점이 0개입니다. AP 0은 이 평가 범위와 함께 해석하세요.</p>' : '') +
-        '</article></div>' +
+        forecastCard(evaluation,manifest)+'</div>' +
         (missing.length ? '<p class="hint" data-model-missing>추가 기록이 필요한 항목: ' +
             missing.map(key => esc([...controlMetrics, ...forecastMetrics].find(row => row[0] === key.split('.').at(-1))?.[1] || key)).join(' · ') + '</p>' : '');
 }
 
-function regionalSources(regional, manifest) {
-    if (!regional) return '';
-    const sources = regional.provenance || {};
-    const evaluation = sources.forecast || {}, scores = regional.forecast || {};
-    return '<p>지역 평가 범위: '+esc(regionName(manifest))+' · 선택한 적용 비행 1회 / 별도 예측 평가 기준 비행 1회</p>' +
-        '<p>연구 코드의 제어 집계 함수와 예측 평가 함수를 그대로 사용합니다. 보고서 전체 실험 집계와 합치지 않습니다.</p>' +
-        '<p>평가 모델: ' + num(evaluation.evaluated_step, 0) + '회차 · 평가 비행 시간 ' + num(evaluation.duration_s, 1) + '초<br>' +
-        'AP 평가 시점 ' + num(scores.ranking_rows, 0) + '개 · 선행 단절 구간에 해당하는 시점 ' + num(scores.ranking_positives, 0) + '개</p>' +
-        '<p>제어 집계: ' + esc([sources.control?.module, sources.control?.function].filter(Boolean).join('.')) + '<br>' +
-        '예측 평가: ' + esc([evaluation.ap_evaluation?.sources?.evaluate?.module,
-            evaluation.ap_evaluation?.sources?.evaluate?.function].filter(Boolean).join('.')) + '</p>';
+function regionalSources(regional, manifest, evaluation) {
+    const control=regional?.provenance?.control;
+    let result=regional?'<p>지역 제어 평가 범위: '+esc(regionName(manifest))+' · 선택한 적용 비행 1회</p>'+
+        '<p>제어 집계: '+esc([control?.module,control?.function].filter(Boolean).join('.'))+'</p>':'';
+    if(evaluation.status!=='available')return result+'<p>현재 비행 예측 평가: '+esc(evaluation.reason)+'</p>';
+    const scores=evaluation.summary;
+    const sources=Object.entries(evaluation.verification.sources||{});
+    return result+'<p>예측 평가 범위: 현재 적용 비행 · 전체 비행 완료 평가 · '+num(evaluation.duration_s,1)+'초<br>'+
+        '실제 평가 단절 '+num(scores.events,0)+'건 · 적중 '+num(scores.hits,0)+'건 · 경보 '+num(scores.alerts,0)+'건<br>'+
+        'AP 평가 시점 '+num(scores.ranking_rows,0)+'개 · 선행 단절 구간에 해당하는 시점 '+num(scores.ranking_positives,0)+'개</p>'+
+        '<p>선택한 비행에 저장된 예측 점수와 실제 연결 기록을 사용하며, 같은 팀 코드의 공식 평가 함수를 따릅니다.</p>'+
+        (sources.length?'<ul>'+sources.map(([path,sha])=>'<li>'+esc(path)+'<br><small>SHA-256 '+esc(sha)+'</small></li>').join('')+'</ul>':'');
 }
 
 function placementSummary(manifest, operations) {
@@ -166,7 +203,7 @@ function predictionOverview(explanation) {
         '<p>편대 예측에 사용할 관측이 있을 때 적용하는 비율입니다. 관측된 드론 쌍이 없으면 기존 예방 점수를 사용하므로 모든 시각에 이 비율이 적용되는 것은 아닙니다.</p></div>'+
         '<div class="model-reading"><div><strong>지도에서 보는 ‘다음 단절 예측’</strong><p>Transformer 기반 편대 모델이 낸 추정 확률입니다. 현재 판단 시각을 기준으로 3초 이상 7초 미만 뒤에 1초 이상 지속할 새 단절이 시작될 가능성을 보여 줍니다.</p></div><div><strong>재배치에 사용하는 예방 판단 점수</strong><p>예측과 물리 정보를 혼합한 판단용 점수입니다. 기준을 넘더라도 이동 후보·안전 조건을 검토하므로 곧바로 이동 명령이 나오는 것은 아닙니다.</p></div></div>'+
         '<p class="model-note">지도 확률은 직전 수색망이 연결돼 있고 관측이 유효하며 예측 시간 범위를 확보한 시각에 표시합니다. 이미 단절 중이거나 시작·종료 경계 등 조건이 맞지 않으면 새 단절 예측값으로 표시하지 않습니다.</p>'+
-        '<p class="model-note">지도 확률, 혼합 판단 점수, 아래의 선행 탐지율은 서로 다른 값입니다. 선행 탐지율은 별도 기준 비행에서 실제 발생한 단절을 얼마나 미리 찾았는지 평가합니다.</p></section>';
+        '<p class="model-note">지도 확률, 혼합 판단 점수, 아래의 선행 탐지율은 서로 다른 값입니다. 선행 탐지율은 현재 적용 비행 전체에서 실제 발생한 단절을 얼마나 미리 찾았는지 평가한 완료 결과입니다.</p></section>';
 }
 
 function movementOverview() {
@@ -176,12 +213,15 @@ function movementOverview() {
         '<p class="model-note">PPO가 모든 기체의 위치와 고도를 직접 정하는 구조는 아닙니다. 실제 적용 역할과 고도 단계는 지도 아래 ‘배치와 비행 운용’에서 확인하세요.</p></section>';
 }
 
-export function renderTeamModel(manifest, profile, nominal = false, operations = null) {
+export function renderTeamModel(manifest, profile, nominal = false, operations = null, currentEvaluation = null) {
+    manifest=fields(manifest);
     manifest={...manifest,region_name:manifest.region_name || profile?.regional?.scope?.label || profile?.regional?.scope?.region_label};
     const model = profile?.model || {};
-    const sources = Object.entries(profile?.source_refs || {});
+    const sources = Object.entries(profile?.source_refs || {}).filter(([path])=>
+        !/halfsec-joint-results|warm[_-]?reference|regional[_-]?evaluation/i.test(path));
     const notes = profile?.notes || [];
     const regional = profile?.regional;
+    const evaluation=currentFlightForecast(manifest,currentEvaluation,nominal);
     const explanation=modelExplanation(manifest,profile), known=Boolean(explanation);
     return '<div class="team-model" data-model-explanation="'+(known?'verified':'recorded')+'">'+
         modelOverview(manifest,profile,nominal,known,operations)+(known?predictionOverview(explanation)+movementOverview():
@@ -189,36 +229,44 @@ export function renderTeamModel(manifest, profile, nominal = false, operations =
             (profile?.release_note?'<p>'+esc(profile.release_note)+'</p>':'<p>이 코드와 모델의 세부 작동 설명은 아직 확인되지 않았습니다. 확인된 평가값과 출처를 아래에 표시합니다.</p>')+
             (notes.length?'<details class="model-recorded-notes"><summary>배포본에 기록된 예측·재배치 설명</summary><ul class="model-release-notes">'+notes.map(note=>'<li>'+esc(note)+'</li>').join('')+'</ul></details>':'')+'</section>')+
         '<div class="model-section-head model-metrics-title"><h4>'+(regional?esc(regionName(manifest))+'에서 확인한 성능':'배포 자료에서 확인한 성능')+'</h4><span>제어 결과 4개 · 예측 평가 4개</span></div>'+
-        (regional ? regionalCards(regional,manifest) : '<div class="summary-grid">' + controlCard(profile) + forecastCard(profile) + '</div>') +
+        (regional ? regionalCards(regional,manifest,evaluation) : '<div class="summary-grid">' + controlCard(profile) + forecastCard(evaluation,manifest) + '</div>') +
         '<details class="summary-provenance model-provenance"><summary>기술 설정·평가 범위·출처 확인</summary><p>제어기 '+esc(manifest.controller || manifest.model_id)+
         (model.threshold != null ? '<br>예방 판단 임계값 '+num(model.threshold,4) : '')+'</p><p>팀 코드 ' +
         esc(manifest.team_commit) + '<br>모델 파일 SHA-256 ' + esc(manifest.model_sha256) + '</p>' +
-        (profile?.completed_at ? '<p>제어 평가 기록 시각 ' + esc(profile.completed_at) + '</p>' : '') +
-        (profile?.forecast?.completed_at ? '<p>선행 탐지 평가 기록 시각 ' + esc(profile.forecast.completed_at) + '</p>' : '') +
-        regionalSources(regional,manifest) + (known && notes.length?'<h5>해당 배포본에 기록된 설명</h5><ul>'+notes.map(note=>'<li>'+esc(note)+'</li>').join('')+'</ul>':'')+
+        regionalSources(regional,manifest,evaluation) + (known && notes.length?'<h5>해당 배포본에 기록된 설명</h5><ul>'+notes.map(note=>'<li>'+esc(note)+'</li>').join('')+'</ul>':'')+
         (sources.length ? '<ul>' + sources.map(([path, sha]) => '<li>' + esc(path) +
             '<br><small>SHA-256 ' + esc(sha) + '</small></li>').join('') + '</ul>' : '') +
         '</details></div>';
 }
 
 export async function teamModel(manifest, target, isCurrent, nominal = false) {
-    if (!manifest) return;
-    const run = manifest.run_id, revision = manifest.bundle_revision;
+    if (!manifest||!target) return;
+    const stillCurrent=typeof isCurrent==='function'?isCurrent:()=>true;
+    if(!stillCurrent())return;
+    manifest=fields(manifest);
+    const run = manifest.run_id, revision = manifest.bundle_revision||manifest.revision;
+    const ticket=Symbol('team-model');targetRequests.set(target,ticket);
+    const current=()=>targetRequests.get(target)===ticket&&stillCurrent();
     target.innerHTML = '<div class="empty-state">현재 모델 정보를 불러옵니다…</div>';
     try {
         const base='/part2/team/' + encodeURIComponent(run) + '/' + encodeURIComponent(revision);
-        const placement=manifest.controller === 'halfsec_planned_eight' ? fetch(base+'/operations')
-            .then(response=>response.ok?response.json():null).catch(()=>null) : Promise.resolve(null);
-        const result = await fetch(base + '/model');
-        if (!result.ok) throw new Error('배포 자료를 불러올 수 없습니다.');
-        const data = await result.json();
-        if (data.run_id !== run || data.revision !== revision || data.identity?.commit !== manifest.team_commit ||
-            data.identity.checkpoint !== manifest.model_sha256 || data.identity.controller !== manifest.controller ||
-            data.identity.interval !== manifest.decision_interval_s) throw new Error('선택한 비행과 모델 정보가 다릅니다.');
-        const operations=await placement;
-        if (isCurrent()) target.innerHTML = renderTeamModel(manifest, data.profile, nominal, operations);
+        const read=async path=>{const response=await fetch(base+path);if(!response.ok)throw new Error('현재 비행 자료를 불러올 수 없습니다.');return response.json();};
+        const [model,placement,forecast]=await Promise.allSettled([
+            read('/model').then(data=>{
+                if(data.run_id!==run||data.revision!==revision||data.identity?.commit!==manifest.team_commit||
+                    data.identity.checkpoint!==manifest.model_sha256||data.identity.controller!==manifest.controller||
+                    data.identity.interval!==manifest.decision_interval_s)throw new Error('선택한 비행과 모델 정보가 다릅니다.');
+                return data;
+            }),
+            manifest.controller==='halfsec_planned_eight'?read('/operations'):Promise.resolve(null),
+            nominal||manifest.mode==='nominal'?Promise.resolve(null):read('/causal-recall'),
+        ]);
+        if(!current())return;
+        target.innerHTML=(model.status==='rejected'?'<div class="notice">'+esc(model.reason.message)+'</div>':'')+
+            renderTeamModel(manifest,model.status==='fulfilled'?model.value.profile:null,nominal,
+                placement.status==='fulfilled'?placement.value:null,forecast.status==='fulfilled'?forecast.value:null);
     } catch (error) {
-        if (isCurrent()) target.innerHTML = '<div class="notice">' + esc(error.message) + '</div>' +
+        if (current()) target.innerHTML = '<div class="notice">' + esc(error.message) + '</div>' +
             renderTeamModel(manifest, null, nominal);
     }
 }

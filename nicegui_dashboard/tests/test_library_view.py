@@ -39,8 +39,14 @@ class LibraryParity(unittest.TestCase):
             self.assertEqual(len(result.visible), hit)
             self.assertEqual(result.counts, {"nominal": 35, "v21": 14})
             self.assertEqual(len(result.above)-len(result.below), 21)
-        self.assertEqual(filter_cards(self.b, order="recall_desc").visible[0].label, "석촌동 · 석촌호수")
-        self.assertTrue(filter_cards(self.b, order="pdr_asc").visible[0].label.startswith("태평동"))
+        self.assertEqual(filter_cards(self.b, order="recall_desc").visible,
+                         filter_cards(self.b).visible)
+        for retired in ("pdr_asc", "pdr_desc"):
+            self.assertEqual(filter_cards(self.b, order=retired).visible, filter_cards(self.b).visible)
+        bundang = next(card for card in self.b if card.region == "bundang")
+        self.assertEqual(bundang.outage_count("nominal"), 21)
+        self.assertEqual(bundang.outage_count("v21"), 8)
+        self.assertEqual(bundang.flights["nominal"].metrics["outage_events"], 24)
         self.assertEqual(self.s[0].recall, 16/31)
 
     def altered_record(self, change):
@@ -49,21 +55,43 @@ class LibraryParity(unittest.TestCase):
         change(catalog["runs"])
         return map_cards(catalog, geography("S"))
 
-    def test_sort_ties_and_missing_in_both_flight_modes(self):
-        def card(region, label, value):
+    def test_outage_sort_ties_zero_missing_and_different_flight_modes(self):
+        def card(region, label, applied, nominal):
             template = self.s[0]
-            flights = {key: replace(flight, metrics={"pdr": value})
+            flights = {key: replace(flight, metrics={"persistent_onsets": applied if key == "v21" else nominal})
                        for key, flight in template.flights.items()}
-            return replace(template, region=region, label=label, flights=flights,
-                           evaluation={"recall": value, "events": int(value is not None)})
-        examples = [card("b", "가", .8), card("c", "나", .8), card("a", "가", .8),
-                    card("d", "다", 0), card("e", "라", None)]
-        for mode in ("nominal", "v21"):
-            for metric in ("pdr", "recall"):
-                for order, expected in (("asc", "dabce"), ("desc", "abcde")):
-                    with self.subTest(mode=mode, metric=metric, order=order):
-                        result = filter_cards(examples, mode=mode, order=f"{metric}_{order}")
-                        self.assertEqual([c.region for c in result.visible], list(expected))
+            return replace(template, region=region, label=label, flights=flights)
+        examples = [card("b", "가", 2, 5), card("c", "나", 2, 1), card("a", "가", 2, 5),
+                    card("d", "다", 0, 9), card("e", "라", None, None)]
+        expected_orders = {"v21": {"asc": "dabce", "desc": "abcde"},
+                           "nominal": {"asc": "cabde", "desc": "dabce"}}
+        original = deepcopy([card.flights for card in examples])
+        for mode, orders in expected_orders.items():
+            for order, expected in orders.items():
+                with self.subTest(mode=mode, order=order):
+                    result = filter_cards(examples, mode=mode, order=f"outages_{order}")
+                    self.assertEqual([c.region for c in result.visible], list(expected))
+            for retired in ("recall_asc", "recall_desc", "pdr_asc", "pdr_desc"):
+                with self.subTest(mode=mode, retired=retired):
+                    self.assertEqual(filter_cards(examples, mode=mode, order=retired).visible, examples)
+        self.assertEqual([card.flights for card in examples], original)
+
+    def test_outage_count_uses_only_the_main_summary_definition(self):
+        template = self.s[0]
+        for value, expected in ((0, 0), (3, 3), (3.0, 3), (None, None), (-1, None),
+                                (.5, None), (True, None), (float("nan"), None),
+                                (float("inf"), None), ("3", None)):
+            with self.subTest(value=value):
+                metrics = {"persistent_onsets": value, "outage_events": 99, "persistent_outage_count": 77}
+                card = replace(template, flights={"v21": replace(template.flights["v21"], metrics=metrics)})
+                actual = card.outage_count("v21")
+                self.assertEqual(actual, expected)
+                if expected is not None:
+                    self.assertIs(type(actual), int)
+                self.assertIsNone(card.outage_count("nominal"))
+        missing = replace(template, flights={"v21": replace(template.flights["v21"],
+            metrics={"outage_events": 99, "persistent_outage_count": 77})})
+        self.assertIsNone(missing.outage_count("v21"))
 
     def test_mismatch_never_creates_a_comparison(self):
         for key, value in (("paired_v21_revision", "wrong"), ("seed", 0), ("map_hash", "wrong")):

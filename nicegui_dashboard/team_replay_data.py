@@ -225,7 +225,7 @@ def observations(root, m, observer, peer, start, stop, cursor):
             "at": {"observations": [observed_row(latest[0])] if latest else []}}
 
 
-def register_team_replay_routes(app, output_root):
+def register_team_replay_routes(app, output_root, *, read_only=False):
     """Register pinned, read-only endpoints for the regional page's existing renderer."""
     if output_root is None:
         return
@@ -323,7 +323,7 @@ def register_team_replay_routes(app, output_root):
     def model(rid: str, revision: str):
         from .team_model import model_for_flight
         root, _, (manifest, _, _) = record(rid, revision)
-        return json_response(model_for_flight(manifest, root))
+        return json_response(model_for_flight(manifest, root, allow_git=not read_only))
 
     @app.get(prefix + "/operations", include_in_schema=False)
     def operations(rid: str, revision: str):
@@ -334,6 +334,25 @@ def register_team_replay_routes(app, output_root):
         except (ValueError, OSError, KeyError, TypeError) as exc:
             logging.getLogger(__name__).warning("Invalid operations record for %s/%s: %s", rid, revision, exc)
             payload = dict(status="error", message="선택한 비행의 역할·고도 운용 기록을 확인할 수 없습니다.")
+        return json_response(payload)
+
+    @app.get(prefix + "/causal-recall", include_in_schema=False)
+    def causal_recall(rid: str, revision: str):
+        from .flight_recall import load_flight_recall
+        root, _, (manifest, _, _) = record(rid, revision)
+        try:
+            # record() normalizes the display mode. Evaluate the sealed native
+            # manifest, then match every immutable identity field to this view.
+            payload = load_flight_recall(root)
+            expected = dict(run_id=rid, revision=revision, region=manifest.get('region'),
+                            team_commit=manifest.get('team_commit'), map_hash=manifest.get('map_hash'),
+                            model_sha256=manifest.get('model_sha256'))
+            if any(payload.get('identity', {}).get(key) != value for key, value in expected.items()):
+                raise ValueError('현재 비행과 누적 평가 원본의 식별자가 다릅니다.')
+        except (ValueError, OSError, KeyError, TypeError, sqlite3.Error) as exc:
+            logging.getLogger(__name__).warning("Invalid current-flight recall for %s/%s: %s", rid, revision, exc)
+            payload = dict(status="unavailable", reason="현재 비행의 경보·연결 기록과 평가 기준을 확인할 수 없습니다.",
+                           identity=dict(run_id=rid, revision=revision, region=manifest.get("region")))
         return json_response(payload)
 
     @app.get(prefix + "/evaluation", include_in_schema=False)

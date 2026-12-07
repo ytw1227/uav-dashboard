@@ -69,6 +69,7 @@ def native_card_record(store, record):
 class RegionalRuns:
     def __init__(self, updates, library, service_url, code_updates):
         self.updates = updates
+        self.read_only = bool(getattr(updates, "read_only", False))
         self.code_updates = code_updates
         self.coverage = None
         self.coverage_sha = None
@@ -113,10 +114,14 @@ class RegionalRuns:
                     "outlined dense options-dense data-testid=team-result-choice").classes("min-w-64")
                 self.versions.set_visibility(False)
             self.source_note = ui.label().classes("text-sm").style("color:#32566b").props("data-testid=team-result-source")
-            with ui.expansion("실행 관리").props("dense data-testid=team-run-details").classes("w-full"):
+            with ui.expansion("실행 관리").props("dense data-testid=team-run-details").classes("w-full") as self.management:
                 self.eligible_note = ui.label().props("data-testid=team-run-eligibility").classes("text-sm")
                 self.message = ui.label().props("role=status aria-live=polite data-testid=team-run-status").classes("text-sm")
                 self.job_items = ui.column().classes("w-full gap-1")
+        if self.read_only:
+            for control in (self.scope, self.start, self.cancel, self.retry, self.management):
+                control.set_visibility(False)
+            self.start.disable()
         if self.updates is None:
             self.message.set_text("새 비행을 저장하려면 결과 폴더를 연결해 대시보드를 실행하세요.")
             self.start.disable()
@@ -147,6 +152,8 @@ class RegionalRuns:
         return next((key for key, flight in self.card.flights.items() if flight.key == self.selection), None) if self.card else None
 
     def update_button(self):
+        if self.read_only:
+            return
         label = f"전체 {len(self.labels)}개 지역" if self.scope.value == "all" else (self.card.label if self.card else "선택 지역")
         self.start.set_text(f"{label} 새 비행 실행")
         batch = self.batch_seen if isinstance(self.batch_seen, dict) else {}
@@ -175,6 +182,8 @@ class RegionalRuns:
                                 and not batch.get("cancelling"))
 
     async def cancel_batch(self):
+        if self.read_only:
+            return
         batch = self.batch_seen if isinstance(self.batch_seen, dict) else {}
         if self.busy or not self.updates or not batch.get("active") or batch.get("cancelling"):
             return
@@ -195,6 +204,8 @@ class RegionalRuns:
             await self.refresh()
 
     async def start_run(self):
+        if self.read_only:
+            return
         if (self.busy or not self.updates or not self.card or self.code_updates.syncing
                 or self.coverage is None or self.coverage_sha != self.code_updates.commit
                 or self.coverage_generation != self.code_updates.generation):
@@ -227,6 +238,8 @@ class RegionalRuns:
             await self.refresh()
 
     async def retry_failed(self):
+        if self.read_only:
+            return
         if self.busy or not self.updates or self.code_updates.syncing or self.coverage is None:
             return
         self.busy = True
@@ -253,6 +266,8 @@ class RegionalRuns:
 
     def draw_batch(self, batch):
         self.batch_seen = batch
+        if self.read_only:
+            return
         self.update_button()
         self.retry.set_visibility(bool(failed_presentation_regions(batch, self.labels)) and not batch.get("active"))
         self.job_items.clear()
@@ -266,8 +281,9 @@ class RegionalRuns:
             reused = sum(item.get("phase") == "reused" for item in shown["items"])
             if reused:
                 message += f" · 완료 중 기존 결과 재사용 {reused}"
-            if shown.get("region"):
-                message += f" · {self.labels[shown['region']]}"
+            running = shown.get("running_regions") or ([shown["region"]] if shown.get("region") else [])
+            if running:
+                message += " · " + " / ".join(self.labels[region] for region in running)
             with self.job_items:
                 for item in shown["items"]:
                     region, state = item["region"], item["state"]
@@ -447,7 +463,13 @@ class RegionalRuns:
                 records[name] = record
                 finished = str(record.get("finished_at") or "")[:19].replace("T", " ")
                 options[name] = f"팀 {record['sha'][:7]} · {finished} UTC"
-        options["archive"] = "기존 대시보드 비행"
+        if not self.read_only:
+            options["archive"] = "기존 대시보드 비행"
+        elif not records:
+            self.archive.set_visibility(False)
+            self.versions.set_visibility(False)
+            self.source_note.set_text(f"{card.label} · 복사된 최신 비행 기록이 없습니다. 결과 파일을 확인하세요.")
+            return
         preferred = self.editions.get(card.region)
         active = preferred if preferred in options else next(iter(options))
         card_record = self.card_records.get(card.region)

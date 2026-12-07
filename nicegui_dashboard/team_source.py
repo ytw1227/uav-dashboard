@@ -4,6 +4,8 @@ import os
 import subprocess
 import tempfile
 
+from .git_runtime import git_environment, git_executable
+
 
 TEAM_URL = "https://github.com/MinchanKim1215/capstone-final-v1.git"
 BRANCH = "main"
@@ -28,19 +30,18 @@ def source_path():
 
 
 def _git(directory, *args):
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never")
-    # Keep checkout operations inside the selected repository even if another
-    # Git command set repository-scoped variables in the caller's environment.
-    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
-        env.pop(key, None)
     try:
+        executable = git_executable()
+        env = git_environment(executable)
         result = subprocess.run(
-            ["git", "-c", "core.longpaths=true", "-c", "credential.interactive=false", *args],
+            [executable, "-c", "core.longpaths=true", "-c", "credential.interactive=false", *args],
             cwd=directory, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             encoding="utf-8", errors="replace", timeout=300,
+            stdin=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
     except FileNotFoundError as exc:
-        raise TeamSourceError("Git을 찾을 수 없습니다. Git for Windows 설치를 확인하세요.") from exc
+        raise TeamSourceError(str(exc)) from exc
     except subprocess.TimeoutExpired as exc:
         raise TeamSourceError("Git 응답 시간이 초과됐습니다. 연결을 확인한 뒤 다시 실행하세요.") from exc
     if result.returncode:

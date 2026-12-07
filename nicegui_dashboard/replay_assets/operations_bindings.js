@@ -1,9 +1,11 @@
 // Add recorded duties beside communication readouts. Only connected relays get
 // a duty shade; warning/separation states and all research definitions stay intact.
 import {operationRoleColor, OPERATION_ROLE_COLORS} from './operations.js';
+import {createRelayMissions} from './relay_missions.js';
 
-export function createOperationsBindings(operations) {
+export function createOperationsBindings(operations, {onSelectDrone=()=>{}}={}) {
     let state=null, incident=null, disposed=false, pending=false;
+    const missions=createRelayMissions({operations,onSelectDrone});
     const roots=new Map();
     const byId=id=>document.getElementById(id);
     const observedIds=['nodeDetail','fmNodeStates','bmSelectedStatus'];
@@ -84,6 +86,7 @@ export function createOperationsBindings(operations) {
         renderLegend(byId('mapPanel')?.querySelector('.map-legend'));
         renderLegend(byId('incidentDialog')?.querySelector('.incident-comm-key'));
         renderIncident();
+        missions.update(state);
     }
     function renderLegend(legend) {
         if (!legend) return;
@@ -130,13 +133,15 @@ export function createOperationsBindings(operations) {
     }
     return {
         paint,
+        getRole:id=>operations.getRole?.(id)||null,
+        getReadout:(time,id)=>operations.getReadout?.(time,id)||null,
         update(s){state=s;render();},
         refresh:render,
         updateIncident({context,time}){
             incident={time,runId:context.run?.manifest?.run_id,
                 revision:context.run?.manifest?.bundle_revision,observer:context.trackedId};renderIncident();
         },
-        reset(){state=null;incident=null;render();},
-        dispose(){disposed=true;for(const {observer} of roots.values())observer.disconnect();roots.clear();for(const node of outputs)node.remove();},
+        reset(){state=null;incident=null;missions.reset();render();},
+        dispose(){disposed=true;missions.dispose();for(const {observer} of roots.values())observer.disconnect();roots.clear();for(const node of outputs)node.remove();},
     };
 }

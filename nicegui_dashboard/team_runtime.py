@@ -13,6 +13,7 @@ import time
 import zipfile
 
 from .team_source import check_worker_exit, source_status
+from .git_runtime import git_environment, git_executable
 
 
 def research_runtime():
@@ -64,6 +65,49 @@ def file_lock(path, *, wait=False):
             unlock()
 
 
+def execution_scene_hash(code, region):
+    """Resolve the cache identity used by the pinned source, including demo maps."""
+    code = Path(code).resolve()
+    for relative in ("fast_halfsec/artifacts/map_registry.json",
+                     "final_v1/halfsec_expanded/artifacts/map_registry.json"):
+        path = code / relative
+        if not path.is_file():
+            continue
+        entries = json.loads(path.read_text(encoding="utf-8-sig")).get("maps", [])
+        entry = next((item for item in entries if item.get("key") == region), None)
+        if entry is not None:
+            digest = entry.get("sha256")
+            if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+                return digest
+            raise ValueError("병렬 실행에 필요한 지도 캐시 식별값을 확인할 수 없습니다.")
+    marker = code.parent / "snapshot.json"
+    if marker.is_file():
+        snapshot = json.loads(marker.read_text(encoding="utf-8"))
+        selected = Path(snapshot["release_root"]) / "dashboard_execution" / "selected_maps.json"
+        entries = json.loads(selected.read_text(encoding="utf-8-sig")).get("maps", [])
+        entry = next((item for item in entries if item.get("key") == region), None)
+        digest = entry.get("sha256") if entry else None
+        if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+            return digest
+    raise ValueError("병렬 실행에 필요한 지도 캐시 식별값을 확인할 수 없습니다.")
+
+
+@contextmanager
+def execution_cache_lock(code, region, *, cancelled=None):
+    """Different scenes may run together; aliases of one scene share one writer."""
+    key = execution_scene_hash(code, region)
+    path = Path(code).resolve().parent / "execution-locks" / (key + ".lock")
+    while True:
+        if cancelled is not None and cancelled():
+            yield False
+            return
+        with file_lock(path) as acquired:
+            if acquired:
+                yield not (cancelled is not None and cancelled())
+                return
+        time.sleep(.1)
+
+
 def _linked(path):
     return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)())
 
@@ -99,12 +143,12 @@ def _copy_release_assets(core, target, deleted):
 
 
 def _overlay_commit(source, sha, code, zip_path):
-    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
-    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
-        env.pop(key, None)
+    executable = git_executable()
+    env = git_environment(executable, GIT_NO_LAZY_FETCH="1")
     with zip_path.open("wb") as dest:
-        result = subprocess.run(["git", "-C", str(source), "archive", "--format=zip", sha],
-                                env=env, stdout=dest, stderr=subprocess.PIPE, timeout=300)
+        result = subprocess.run([executable, "-C", str(source), "archive", "--format=zip", sha],
+                                env=env, stdout=dest, stderr=subprocess.PIPE, timeout=300,
+                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     if result.returncode:
         raise ValueError("로컬 팀 저장소에서 선택한 커밋을 읽지 못했습니다. 팀 코드 갱신 상태를 확인하세요.")
     with zipfile.ZipFile(zip_path) as archive:
@@ -123,11 +167,11 @@ def _overlay_commit(source, sha, code, zip_path):
 
 
 def _git_bytes(source, *args):
-    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
-    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
-        env.pop(key, None)
+    executable = git_executable()
+    env = git_environment(executable, GIT_NO_LAZY_FETCH="1")
     try:
-        return subprocess.check_output(["git", "-C", str(source), *args], env=env, timeout=60)
+        return subprocess.check_output([executable, "-C", str(source), *args], env=env, timeout=60,
+                                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     except subprocess.CalledProcessError as exc:
         check_worker_exit(exc.returncode)
         raise

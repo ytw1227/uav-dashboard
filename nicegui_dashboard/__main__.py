@@ -128,10 +128,16 @@ def load_path_settings(path):
         return
     settings = json.loads(path.read_text(encoding="utf-8-sig"))
     allowed = {"UAV_SHARED_S", "UAV_SHARED_B", "UAV_DATA_ROOT", "UAV_SERVICE_PROJECT",
-               "UAV_RESEARCH_CORE", "UAV_RESEARCH_PYTHON", "UAV_TEAM_SOURCE", "UAV_MAX_OUTPUT_GIB"}
+               "UAV_RESEARCH_CORE", "UAV_RESEARCH_PYTHON", "UAV_TEAM_SOURCE", "UAV_GIT_EXE", "UAV_MAX_OUTPUT_GIB",
+               "UAV_READ_ONLY"}
     if not isinstance(settings, dict) or settings.keys() - allowed:
         raise ValueError("settings.local.json contains an unrecognized path option")
     for key, value in settings.items():
+        if key == "UAV_READ_ONLY":
+            if type(value) is not bool:
+                raise ValueError("UAV_READ_ONLY must be true or false")
+            os.environ.setdefault(key, str(value).lower())
+            continue
         if key == "UAV_MAX_OUTPUT_GIB":
             if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
                 raise ValueError("UAV_MAX_OUTPUT_GIB must be a positive number")
@@ -158,8 +164,15 @@ def main():
     parser.add_argument("--max-output-gib", type=float, default=os.getenv("UAV_MAX_OUTPUT_GIB", "4"),
                         help="--data-root로 여는 기존 서비스의 용량 설정(GiB)")
     parser.add_argument("--region", help="지도 ID. 생략하면 S는 상암 두 비행, B는 카탈로그를 조회합니다.")
+    read_only = os.getenv("UAV_READ_ONLY", "false").strip().lower()
+    if read_only not in ("true", "false", "1", "0"):
+        parser.error("UAV_READ_ONLY는 true 또는 false로 지정하세요.")
+    parser.add_argument("--read-only", action="store_true", default=read_only in ("true", "1"),
+                        help="복사된 비행 결과만 열고 팀 코드 갱신과 새 계산은 사용하지 않습니다.")
     parser.add_argument("--port", type=int, help="대시보드 기본 포트 8092, 자료 연결 확인 기본 포트 8091")
     args = parser.parse_args()
+    if args.read_only and args.command != "app":
+        parser.error("--read-only는 app 실행에 사용하세요.")
     if args.command in ("team-sync", "team-version"):
         from .team_source import TeamSourceError, source_path, source_status, sync_source
         try:
@@ -183,6 +196,8 @@ def main():
             args.data_root = Path(os.getenv("UAV_DATA_ROOT") or DATA / "results")
     if args.command != "app" and not args.service_url:
         args.service_url = "http://127.0.0.1:8765"
+    if args.read_only and not args.data_root:
+        parser.error("결과 보기·공유 모드는 viewer-catalog.json이 있는 --data-root가 필요합니다.")
     if args.port is None:
         args.port = 8092 if args.command == "app" else 8091
     if args.command == "app":

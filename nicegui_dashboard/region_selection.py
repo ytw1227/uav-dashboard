@@ -89,4 +89,5 @@ def presentation_batch_status(batch: dict | None, region_labels: dict) -> dict |
     states = ("queued", "running", "completed", "failed", "unavailable", "cancelling", "cancelled")
     return {**batch, "items": items, "total": len(items),
             "region": batch.get("region") if batch.get("region") in region_labels else None,
+            "running_regions": [row["region"] for row in items if row.get("state") == "running"],
             **{state: sum(row.get("state") == state for row in items) for state in states}}

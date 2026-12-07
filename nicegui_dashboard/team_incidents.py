@@ -114,7 +114,7 @@ def _case(db, event, manifest, all_outages, actions):
 
 
 @lru_cache(maxsize=12)
-def _book(root, rid, revision, signature):
+def _book(root, rid, revision, signature, correction_signature=None):
     manifest = json.loads((root / "manifest.json").read_bytes())
     if (manifest["run_id"], manifest["bundle_revision"]) != (rid, revision):
         raise ValueError("사건 기록의 실행과 선택한 비행이 다릅니다.")
@@ -126,14 +126,23 @@ def _book(root, rid, revision, signature):
                         threshold=manifest.get("model_threshold")) for e in rows if e["type"] == "intervention"]
         outages = [e for e in rows if e["type"] == "search_outage"]
         cases = [_case(db, e, manifest, outages, actions) for e in rows if e["type"] == "persistent_search_outage"]
-    return {"run_id": rid, "revision": revision, "region": manifest["region"], "mode": flight_mode(manifest), "events": cases}
+    from .team_correction_record import load_execution
+    execution = load_execution(root, manifest)
+    for case in cases:
+        case["executed_movements"] = [segment for segment in execution.get("segments", [])
+                                      if case["start_s"] <= segment["command_s"] < case["end_s"]]
+        case["movement_recording_status"] = execution["status"]
+    return {"run_id": rid, "revision": revision, "region": manifest["region"], "mode": flight_mode(manifest),
+            "movement_recording_status": execution["status"], "events": cases}
 
 
 def read_incident(root, manifest, event_id, events):
     if event_id == "analysis":
         from .team_analysis import read_analysis
         return read_analysis(Path(root), manifest)
-    book = _book(Path(root), manifest["run_id"], manifest["bundle_revision"], manifest["artifacts"]["data.sqlite"]["sha256"])
+    from .team_correction_record import execution_stamp
+    book = _book(Path(root), manifest["run_id"], manifest["bundle_revision"],
+                 manifest["artifacts"]["data.sqlite"]["sha256"], execution_stamp(root))
     if event_id == "book":
         return book
     for case in book["events"]:

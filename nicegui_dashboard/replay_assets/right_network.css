@@ -1,0 +1,92 @@
+/* One existing network component, shared by all recorded team regions. */
+#flightMetricsPanel[data-right-network=true] .fm-tabs:has(>button:only-child){display:none}
+.uav-replay.right-network-active .analysis-grid,
+.uav-replay.right-network-active.pilot-layout-active .analysis-grid{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:18px;align-items:start}
+.uav-replay.right-network-active .detail-column,
+.uav-replay.right-network-active.pilot-layout-active .detail-column{display:flex;flex-direction:column;gap:16px;min-width:0}
+.uav-replay.right-network-active .detail-column>.panel{width:100%;min-width:0;margin:0}
+.uav-replay #flightMetricsPanel[data-right-network=true]{padding:17px 16px;overflow:hidden}
+#flightMetricsPanel[data-right-network=true] .fm-heading{align-items:flex-start;gap:9px}
+#flightMetricsPanel[data-right-network=true] .fm-heading h3{font-size:20px;line-height:1.35;margin:5px 0}
+#flightMetricsPanel[data-right-network=true] .fm-heading p{font-size:12px;line-height:1.5;margin:5px 0 0}
+#flightMetricsPanel[data-right-network=true] .fm-heading .eyebrow{font-size:10px;letter-spacing:.2px}
+#flightMetricsPanel[data-right-network=true] .fm-time{font-size:17px;line-height:1.5;min-width:72px;text-align:right;white-space:nowrap}
+#flightMetricsPanel[data-right-network=true] .fm-stats{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:8px;margin:15px 0 12px}
+#flightMetricsPanel[data-right-network=true] .fm-stats>div{padding:12px 10px;grid-column:auto;grid-row:auto}
+#flightMetricsPanel[data-right-network=true] .fm-stats span{font-size:11px;line-height:1.45}
+#flightMetricsPanel[data-right-network=true] .fm-stats strong{font-size:23px;line-height:1.35;min-height:32px;margin:7px 0 4px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#flightMetricsPanel[data-right-network=true] .fm-stats small{font-size:11px;line-height:1.45;min-height:31px}
+#flightMetricsPanel[data-right-network=true] .fm-overview{padding:15px 0 10px}
+#flightMetricsPanel[data-right-network=true] .fm-overview>.fm-row:first-child{align-items:flex-start;gap:5px;flex-direction:column}
+#flightMetricsPanel[data-right-network=true] .fm-overview .fm-row strong{font-size:12px}
+#flightMetricsPanel[data-right-network=true] .fm-overview .fm-row>span{font-size:10px;line-height:1.5}
+#flightMetricsPanel[data-right-network=true] #fmTimeline{height:48px}
+#flightMetricsPanel[data-right-network=true] .fm-navigation{align-items:stretch;flex-direction:column;gap:11px;margin:14px 0 16px}
+#flightMetricsPanel[data-right-network=true] .fm-tabs{width:100%;flex-shrink:1}
+#flightMetricsPanel[data-right-network=true] .fm-tabs button{flex:1;min-width:0;padding:9px 7px;font-size:12px;white-space:nowrap}
+#flightMetricsPanel[data-right-network=true] .fm-navigation>label{justify-content:flex-end;gap:7px}
+#flightMetricsPanel[data-right-network=true] .fm-navigation select{min-height:32px;padding:4px 5px;font-size:12px;max-width:190px}
+#flightMetricsPanel[data-right-network=true] .fm-chart-head{align-items:flex-start;gap:8px}
+#flightMetricsPanel[data-right-network=true] .fm-chart-head label{display:block;max-width:none;min-width:0;font-size:11px;flex:1}
+#flightMetricsPanel[data-right-network=true] .fm-chart-head select{display:block;width:100%;margin-top:5px;font-size:11px;min-height:34px;padding:4px;max-width:100%}
+#flightMetricsPanel[data-right-network=true] .fm-chart-head>div{max-width:112px;flex:none}
+#flightMetricsPanel[data-right-network=true] .fm-chart-head span{font-size:10px}
+#flightMetricsPanel[data-right-network=true] .fm-chart-head strong{font-size:17px;white-space:nowrap}
+#flightMetricsPanel[data-right-network=true] .fm-legend{gap:5px;font-size:10px;line-height:1.5}
+#flightMetricsPanel[data-right-network=true] .fm-note{font-size:11px;line-height:1.6}
+#flightMetricsPanel[data-right-network=true] .fm-evaluation{font-size:11px;padding:10px 11px;margin-top:11px;overflow-wrap:anywhere}
+#flightMetricsPanel[data-right-network=true] .fm-evaluation summary{font-size:12px}
+/* The existing reference evaluation also needs to fit a sidebar at desktop width. */
+#flightMetricsPanel[data-right-network=true] .fe-header{flex-direction:column;gap:7px}
+#flightMetricsPanel[data-right-network=true] .fe-header h4{font-size:17px}
+#flightMetricsPanel[data-right-network=true] .fe-scope-badge{align-self:flex-start;font-size:10px}
+#flightMetricsPanel[data-right-network=true] .fe-scope-note{font-size:11px;padding:9px 10px}
+#flightMetricsPanel[data-right-network=true] .fe-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#flightMetricsPanel[data-right-network=true] .fe-cards article{padding:11px 10px}
+#flightMetricsPanel[data-right-network=true] .fe-cards article>span{font-size:11px}
+#flightMetricsPanel[data-right-network=true] .fe-cards strong{font-size:22px}
+#flightMetricsPanel[data-right-network=true] .fe-cards article:nth-child(3){grid-column:1/-1;display:grid;grid-template-columns:1fr auto;column-gap:8px;align-items:center}
+#flightMetricsPanel[data-right-network=true] .fe-cards article:nth-child(3)>strong{grid-column:2;grid-row:1/3;margin:0}
+#flightMetricsPanel[data-right-network=true] .fe-cards article:nth-child(3)>small{grid-column:1}
+#flightMetricsPanel[data-right-network=true] .fe-graph-heading,#flightMetricsPanel[data-right-network=true] .fe-table-heading{align-items:flex-start;flex-direction:column;gap:8px}
+#flightMetricsPanel[data-right-network=true] .fe-table-footer{flex-wrap:wrap;gap:8px}
+#currentFlightRecall{padding:13px 12px;background:#edf6f5;border:1px solid #c5dfdb;border-radius:9px;color:#24465b;min-width:0}
+.rn-recall-heading{display:flex;flex-direction:column;gap:4px}
+.rn-recall-heading h4{font-size:13px;line-height:1.5;margin:0;font-weight:750;color:#234c5e}
+.rn-recall-heading>span{font-size:10px;line-height:1.45;color:#557b82;min-height:15px}
+.rn-recall-value{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:7px 0 4px;font-variant-numeric:tabular-nums}
+.rn-recall-value>strong{font-size:30px;line-height:1.25;letter-spacing:-.7px;min-width:94px;color:#126b66}
+.rn-recall-value>span{font-size:11px;line-height:1.6;color:#335b67;white-space:nowrap}
+.rn-recall-counts{display:flex;flex-wrap:wrap;gap:5px 11px;font-size:11px;line-height:1.5;font-variant-numeric:tabular-nums}
+.rn-time-range{font-size:10px;line-height:1.5;margin:8px 0 2px;color:#476b78;font-variant-numeric:tabular-nums}
+.rn-recall-note,.rn-latest{font-size:10px;line-height:1.55;margin:3px 0 0;color:#57727e;overflow-wrap:anywhere;word-break:keep-all}
+.rn-latest{color:#2a6666;font-weight:650}
+.rn-criteria{border-top:1px solid #cce0dc;margin-top:8px;padding-top:7px;font-size:10px;line-height:1.65;color:#52717d}
+.rn-criteria summary{cursor:pointer;font-size:11px;font-weight:650;color:#315d6c}
+.rn-criteria>div{margin-top:6px;overflow-wrap:anywhere;word-break:keep-all}
+#currentFlightRecall[data-status=unavailable],#currentFlightRecall[data-status=not_applicable]{background:#f3f5f7;border-color:#dce3e7}
+#currentFlightRecall[data-status=unavailable] .rn-recall-value>strong,#currentFlightRecall[data-status=not_applicable] .rn-recall-value>strong{color:#687b89}
+/* The sidebar becomes ordinary document content on narrow workspaces. */
+@container (max-width:1100px){
+ .uav-replay.right-network-active .analysis-grid,.uav-replay.right-network-active.pilot-layout-active .analysis-grid{grid-template-columns:minmax(0,1fr)}
+ .uav-replay.right-network-active .main-column,.uav-replay.right-network-active .detail-column,
+ .uav-replay.right-network-active.pilot-layout-active .main-column,.uav-replay.right-network-active.pilot-layout-active .detail-column{display:contents}
+ .uav-replay.right-network-active #mapPanel{order:0}
+ .uav-replay.right-network-active #flightMetricsPanel{order:1}
+ .uav-replay.right-network-active #eventContext{order:2}
+ .uav-replay.right-network-active #operationsPanel{order:3}
+ .uav-replay.right-network-active .event-panel{order:4}
+ .uav-replay.right-network-active #legacyChartPanel{display:none!important}
+}
+@media(max-width:760px){
+ .uav-replay.right-network-active .analysis-grid,.uav-replay.right-network-active.pilot-layout-active .analysis-grid{grid-template-columns:minmax(0,1fr)}
+ .uav-replay.right-network-active .main-column,.uav-replay.right-network-active .detail-column,
+ .uav-replay.right-network-active.pilot-layout-active .main-column,.uav-replay.right-network-active.pilot-layout-active .detail-column{display:contents}
+ .uav-replay.right-network-active #mapPanel{order:0}
+ .uav-replay.right-network-active #flightMetricsPanel{order:1}
+ .uav-replay.right-network-active #eventContext{order:2}
+ .uav-replay.right-network-active #operationsPanel{order:3}
+ .uav-replay.right-network-active .event-panel{order:4}
+ .uav-replay.right-network-active #legacyChartPanel{display:none!important}
+ .uav-replay #flightMetricsPanel[data-right-network=true]{padding:15px 13px}
+}

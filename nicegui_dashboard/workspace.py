@@ -50,20 +50,24 @@ SHELL_CSS = """
 
 
 def header(source, team_updates=None):
+    read_only = bool(getattr(team_updates, "read_only", False))
     ui.add_css(SHELL_CSS)
     with ui.element("header").classes("uav-top"):
         ui.label("UAV 통신 대시보드").classes("uav-title")
         regional = ui.link(*SOURCES["B"]).props("data-source=B")
         if source == "B":
             regional.props("aria-current=page")
-        if source == "B" and team_updates is not None:
+        if read_only:
+            ui.label("결과 보기 · 공유").classes("uav-source-version").props("data-testid=viewer-mode")
+        elif source == "B" and team_updates is not None:
             render_team_code(team_updates)
-        if source in ("S", "B"):
+        if source in ("S", "B") and not read_only:
             label = "이전 70지역 공유본 · 보관용" if source == "B" else "기존 비행 공유본 받기"
             ui.link(label, f"/part2/data/{source}/download").classes("uav-download").props("download")
-        history = ui.link(*SOURCES["L"]).classes("uav-history").props("data-source=L")
-        if source == "L":
-            history.props("aria-current=page")
+        if not read_only:
+            history = ui.link(*SOURCES["L"]).classes("uav-history").props("data-source=L")
+            if source == "L":
+                history.props("aria-current=page")
 
 
 def serve_workspace(args, digests):
@@ -73,12 +77,25 @@ def serve_workspace(args, digests):
     from .team_replay_data import register_team_replay_routes
     from .local_view import install_assets
 
-    team_updates = TeamCodeUpdates()
-    runs = TeamUpdates(args.data_root, max_output_gib=args.max_output_gib) if args.data_root else None
+    read_only = bool(getattr(args, "read_only", False))
+    if read_only:
+        from .read_only_runs import ReadOnlyCodeState, ReadOnlyRuns
+        if not args.data_root:
+            raise ValueError("결과 보기·공유 모드에는 복사된 결과 폴더가 필요합니다.")
+        runs = ReadOnlyRuns(args.data_root)
+        team_updates = ReadOnlyCodeState(runs.commit)
+    else:
+        team_updates = TeamCodeUpdates()
+        runs = TeamUpdates(args.data_root, max_output_gib=args.max_output_gib, max_workers=2) if args.data_root else None
+    from .sharing_health import register_share_health
+    register_share_health(app, args.data_root, shared_sources=(args.s, args.b), read_only=read_only)
     install_assets()
 
     @app.get("/api/team-source", include_in_schema=False)
     def connected_team_source():
+        if read_only:
+            return {"connected": bool(team_updates.commit), "read_only": True, "commit": team_updates.commit,
+                    "repository": None, "branch": None, "message": "저장된 비행 결과를 표시합니다."}
         try:
             info = source_status(source_path())
         except (OSError, TeamSourceError) as exc:
@@ -88,13 +105,14 @@ def serve_workspace(args, digests):
     media = PackageMedia({"S": args.s, "B": args.b}, args.codec_dir, digests)
     register_package_routes(app, media)
     if args.data_root:
-        register_team_replay_routes(app, args.data_root)
+        register_team_replay_routes(app, args.data_root, read_only=read_only)
     app.on_shutdown(media.close)
 
     async def playback_page(source):
         header(source, team_updates)
         regional_labels = {row["region"]: row["label"] for row in geography(source)} if source == "B" and runs else None
-        render_registry_notice(args.service_url, regional_labels)
+        if not read_only:
+            render_registry_notice(args.service_url, regional_labels)
         try:
             package = await asyncio.to_thread(media.package, source)
             catalog = await asyncio.to_thread(media.catalog, source)
@@ -125,6 +143,11 @@ def serve_workspace(args, digests):
             with ui.element("aside").classes("uav-library"):
                 with ui.expansion("지도 목록", value=source == "B").classes("w-full").props("dense"):
                     library = render_library(catalog, source=source, on_select=select_flight, on_open=open_flight)
+            if read_only:
+                expected = {card.region for card in library.cards}
+                if expected != set(runs.coverage(runs.commit)):
+                    ui.label("지역 목록과 복사된 비행 목록이 다릅니다. 결과 파일 전체를 다시 복사하세요.").props("role=alert")
+                    return
 
             nav = {}
             def update_nav(tab):
@@ -169,6 +192,8 @@ def serve_workspace(args, digests):
 
     @ui.page(SOURCES["S"][1], title="상암 DMC · UAV 통신 대시보드", response_timeout=30)
     async def sangam():
+        if read_only:
+            return RedirectResponse(SOURCES["B"][1])
         await playback_page("S")
 
     @ui.page(SOURCES["B"][1], title="전체 지역 · UAV 통신 대시보드", response_timeout=30)
@@ -177,6 +202,8 @@ def serve_workspace(args, digests):
 
     @ui.page(SOURCES["L"][1], title="로컬 결과 · UAV 통신 대시보드")
     def local():
+        if read_only:
+            return RedirectResponse(SOURCES["B"][1])
         from .local_view import render_local
         header("L")
         with ui.column().classes("uav-local"):

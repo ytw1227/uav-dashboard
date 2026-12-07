@@ -3,6 +3,7 @@ import {droneMapLabel} from './map3d.js';
 import {commAt} from './comm_state.js';
 import {aircraftPaint,selectedReadout} from './map_status.js';
 import {projectedMainFleet,computeMainRenderDomain,metricMainAspect,visualMapConfig} from './main_plotly.js';
+import {incidentMovementLayer} from './incident_movement_lifetime.js';
 
 const ink = {loss:'#b63e46',move:'#7d42a6',recovery:'#258152',trail:'#516b88'};
 const pilotInk={loss:'#ff626b',move:'#b68cff',recovery:'#54e6a3',trail:'#8ba8c0'};
@@ -484,8 +485,8 @@ export function visibleIncidentMovements(event,t){
     const latest=Math.max(...completed.map(action=>action.outcome_available_s));
     return completed.filter(action=>action.outcome_available_s===latest);
 }
-function layersAt(c,t) {
-    const e=c.event, pts=pointsAt(c,t);
+function layersAt(c,t,poseTime=t) {
+    const e=c.event, pts=pointsAt(c,poseTime);
     const rows={};
     for(const tr of c.map.data){
         const role=tr.meta?.role;
@@ -519,7 +520,8 @@ function layersAt(c,t) {
     const addEdge=(role,a,b)=>segment(rows[role],pts.get(a),pts.get(b),[a,b]);
     const completed=visibleIncidentMovements(e,t);
     const rec=e?.recovery_s;
-    for(const action of completed)observedArrow(rows.actualTrack,c,action);
+    if(c.presentation)rows.actualTrack={...rows.actualTrack,...incidentMovementLayer(c.presentation,t)};
+    else for(const action of completed)observedArrow(rows.actualTrack,c,action);
     // Retain the old three-second movement emphasis for network overlays;
     // only the recorded movement arrow itself persists to the event boundary.
     const latest=completed[0]?.outcome_available_s;
@@ -570,7 +572,8 @@ export function updateIncidentMap(Plot,c,t) {
     return mapMutation(c.map,()=>c.map.__visualInteracting?undefined:applyIncidentMap(Plot,c,t));
 }
 async function applyIncidentMap(Plot,c,t) {
-    const rows=layersAt(c,t), indices=[];
+    if(c.presentation&&(c.presentation.t!==t||c.presentation.mapView!==c))return;
+    const rows=layersAt(c,t,c.presentation?.visualTime??t), indices=[];
     const updates={x:[],y:[],z:[],customdata:[]};
     for(let i=0;i<c.map.data.length;i++){
         const role=c.map.data[i].meta.role, r=rows[role];
@@ -620,6 +623,34 @@ async function applyIncidentMap(Plot,c,t) {
     c.map.dataset.renderedCursor=String(t);
     const frame=intervalAt(c.run.overview.rf_frames,t);
     selectedReadout(document.getElementById('incidentSelectedStatus'),c.trackedId?commAt(c.run,frame,t):null,c.trackedId);
+}
+// Only visible geometry is interpolated. RF, colour, story and executed arrows
+// retain the last completed evidence tick. Share the semantic map's mutation
+// queue and discard superseded requests instead of building a per-frame backlog.
+const positionFrames=new WeakMap();
+export function updateIncidentPositions(Plot,c,t,poseTime){
+    if(!c||!hasLiveIncident(c))return Promise.resolve();
+    let state=positionFrames.get(c.map);
+    if(!state){state={pending:null,work:null};positionFrames.set(c.map,state);}
+    state.pending={c,t,poseTime};
+    if(state.work)return state.work;
+    state.work=mapMutation(c.map,async()=>{
+        while(state.pending&&!c.map.__visualDisposed){
+            const latest=state.pending;state.pending=null;
+            const current=latest.c,source=current.presentation;
+            if(source&&(source.busy||source.t!==latest.t||source.mapView!==current||source.presentationMode==='pilot'))continue;
+            const rows=layersAt(current,latest.t,source?.visualTime??latest.poseTime),indices=[],updates={x:[],y:[],z:[]};
+            for(let i=0;i<c.map.data.length;i++){
+                const role=c.map.data[i].meta?.role;
+                if(!['drones','selectedHalo','lostLinks','recoveryPath'].includes(role)||!rows[role])continue;
+                indices.push(i);for(const key of Object.keys(updates))updates[key].push(rows[role][key]);
+            }
+            if(indices.length)await Plot.restyle(c.map,updates,indices);
+            const nodes=pointsAt(current,source?.visualTime??latest.poseTime);
+            c.map.__presentationLabels=(c.map.__presentationLabels||[]).map(label=>({...label,...nodes.get(label.id)}));
+        }
+    }).finally(()=>{state.work=null;});
+    return state.work;
 }
 export function resetIncidentView(Plot,c) {
     if(hasVisualScene(c)){

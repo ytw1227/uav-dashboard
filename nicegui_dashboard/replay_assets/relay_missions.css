@@ -1,0 +1,61 @@
+/* The retired selected-link HUD stays absent even when a flight has no
+   dedicated relay duty. Its current-network forecast remains available. */
+.uav-replay.right-network-active #mapPanel .presentation-evidence[data-scope=main]>.pe-controls,
+.uav-replay.right-network-active #mapPanel .presentation-evidence[data-scope=main]>.pe-body{display:none!important}
+#mapPanel.relay-missions-active .presentation-evidence[data-scope=main]>.pe-controls,
+#mapPanel.relay-missions-active .presentation-evidence[data-scope=main]>.pe-body{display:none!important}
+#mapPanel.relay-missions-active:not(.pilot-mode) .presentation-evidence[data-scope=main]{width:304px;max-height:none;top:16px;right:16px;overflow:visible}
+.uav-replay #mapPanel.relay-missions-active:not(.pilot-mode) .map-wrap{height:clamp(860px,92vh,1020px);min-height:860px;max-height:none}
+#relayMissions{display:block;flex:none;pointer-events:none;color:#eaf7fc;font:12px/1.5 "Malgun Gothic",Arial,sans-serif;overflow-wrap:anywhere;word-break:keep-all}
+#relayMissions[hidden],#relayMissions [hidden],#mapPanel.pilot-mode #relayMissions{display:none!important}
+.rm-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:3px 2px 8px;color:#d6e9f4}
+.rm-heading>b{font-size:13px}.rm-heading>time{font-size:12px;font-variant-numeric:tabular-nums;color:#acc8d9}
+.rm-cards{display:grid;gap:10px}
+.rm-plan-notice{margin-top:8px;padding:11px 12px;border:1px solid #456070;border-radius:8px;background:#102535f2;color:#bfd3df;font:12px/1.55 "Malgun Gothic",Arial,sans-serif;word-break:keep-all;overflow-wrap:anywhere;pointer-events:none}
+.rm-plan-notice strong{display:block;color:#dceaf4;font-size:12px;line-height:1.5}
+.rm-plan-notice p{margin:6px 0;color:#c4d7e2}
+.rm-plan-notice small{display:block;color:#99b6c7;font-size:11px;line-height:1.5}
+.rm-card{padding:13px 14px;border:1px solid #456077;border-left:3px solid #7198ff;border-radius:10px;background:#102435f5;box-shadow:0 5px 18px #0002}
+.rm-card[data-selected=true]{border-color:#8bb9e9;border-left-color:#a9c5ff;background:#142b3ef7}
+.rm-title-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.rm-title-row h4{margin:0;font-size:15px;font-weight:750;line-height:1.45;color:#f0f7ff;letter-spacing:-.25px}
+.rm-selected{padding:1px 5px;border:1px solid #7698c0;border-radius:4px;color:#d2e6ff;font-size:12px}
+.rm-purpose{margin:5px 0 10px;color:#bbcfde;font-size:12px;line-height:1.5}
+.rm-role-detail{margin:0 0 10px;color:#c3d4e1;font-size:12px;line-height:1.55}
+.rm-stage{margin:0 0 10px;padding:9px 10px;border-radius:6px;background:#081b2b99}
+.rm-label{display:block;color:#b4cbdc;font-size:12px;line-height:1.45}
+.rm-stage>strong{display:block;margin-top:3px;color:#e4efff;font-size:14px;line-height:1.5}
+.rm-stage>p{margin:4px 0 0;color:#bdceda;font-size:12px;line-height:1.5}
+.rm-metrics{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.22fr);gap:10px}
+.rm-value{display:block;margin-top:3px;color:#fff;font-size:20px;line-height:1.5;letter-spacing:-.4px;font-variant-numeric:tabular-nums}
+.rm-value.rm-secondary{font-size:19px;color:#d6e7ff}
+.rm-position-note{margin:5px 0 9px;color:#a9c1d2;font-size:12px;line-height:1.5}
+.rm-coordinates{display:grid;gap:5px;margin:0 0 9px;font-size:12px;line-height:1.5}
+.rm-coordinates>div{display:grid;gap:1px}.rm-coordinates dt{color:#aac3d4}.rm-coordinates dd{margin:0;color:#d7e8f3;font-variant-numeric:tabular-nums}
+.rm-position-details{margin:0 0 9px;color:#bdd3e2;font-size:12px;line-height:1.5}
+.rm-position-details summary{cursor:pointer;pointer-events:auto;width:fit-content}
+.rm-position-details summary:focus-visible{outline:2px solid #75dbe5;outline-offset:3px}
+.rm-position-details[open] .rm-coordinates{margin:7px 0 0}
+.rm-communication{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:8px;row-gap:3px;border-top:1px solid #3f5b6d;padding-top:8px;align-items:baseline}
+.rm-communication>strong{display:flex;align-items:center;gap:6px;justify-self:end;color:#b5c4cf;font-size:12px;text-align:right;line-height:1.5}
+.rm-communication>strong::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:currentColor}
+.rm-communication[data-status=connected]>strong{color:#9cc4ff}.rm-communication[data-status=risk]>strong{color:#ffe18a}.rm-communication[data-status=down]>strong{color:#ffadbd}
+.rm-communication>[data-rm=comm-detail]{grid-column:1/-1;color:#bed0dd;font-size:12px}
+.rm-check{margin:7px 0 0;color:#d0dcea;font-size:12px;line-height:1.5}
+.rm-actions{display:flex;gap:7px;margin-top:10px}
+.rm-card .rm-actions button{flex:1;border:1px solid #55758e;border-radius:6px;background:#18364d;color:#e6f2fa;padding:6px 8px;font:inherit;font-size:12px;line-height:1.5;pointer-events:auto;cursor:pointer;white-space:nowrap}
+.rm-card .rm-actions button:hover{background:#254b65;border-color:#8bb8d4}
+.rm-card .rm-actions button:focus-visible{outline:2px solid #75dbe5;outline-offset:2px}
+#pilotRelayMissionSlot .rm-actions,#pilotRelayMissionSlot .rm-selected{display:none!important}
+/* Card flow follows actual panel width, including sidebars and fullscreen. */
+.uav-replay #mapPanel.relay-missions-active.relay-missions-flow:not(.pilot-mode) .map-wrap{height:650px;min-height:650px}
+#mapPanel.relay-missions-active.relay-missions-flow:not(.pilot-mode) .presentation-evidence[data-scope=main]{width:304px;max-width:calc(100% - 24px);top:12px;right:12px}
+#mapPanel.relay-missions-active.relay-missions-flow>#relayMissions{position:relative;margin:12px 14px 14px}
+#mapPanel.relay-missions-active.relay-missions-flow:not(.pilot-mode) .rm-cards{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+#mapPanel.relay-missions-active.relay-missions-flow:not(.pilot-mode) .pe-network{margin-bottom:9px}
+.uav-replay #mapPanel.relay-missions-active.relay-missions-flow.relay-missions-narrow:not(.pilot-mode) .map-wrap{height:500px;min-height:500px}
+#mapPanel.relay-missions-active.relay-missions-flow.relay-missions-narrow:not(.pilot-mode) .rm-cards{grid-template-columns:1fr}
+#mapPanel.relay-missions-active.relay-missions-flow.relay-missions-narrow>#relayMissions{margin-inline:10px}
+/* A short fullscreen viewport scrolls as a document instead of clipping cards. */
+.uav-replay #mapPanel.relay-missions-active:not(.pilot-mode):is(:fullscreen,.bm-expanded) .map-wrap{flex:0 0 auto}
+.uav-replay #mapPanel.relay-missions-active.relay-missions-flow>#relayMissions{margin:0;padding:14px 16px 16px;background:#0c1c2a;border-top:1px solid #294253}
